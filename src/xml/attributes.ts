@@ -1,13 +1,25 @@
 import { isEqual } from "lodash-es"
 import { type Attrs, type MarkType, NodeType } from "prosemirror-model"
-import type * as z from "zod"
 
 import { type AttrSpecs, attrSpecs, refuseUnknownAttrs } from "../attrs"
 import { Refusal } from "../refusal"
 import { xmlAttribute } from "./escape"
 
-/** The zod field each attr is checked by, where it has one. */
-export type AttributeFields = { readonly [name: string]: z.ZodType }
+/** What the reader uses of a zod field, so zod itself isn't needed. */
+export interface AttrField {
+  safeParse(value: unknown):
+    | { success: true; data?: unknown }
+    | {
+        success: false
+        error: { issues: readonly { message: string; path: readonly PropertyKey[] }[] }
+      }
+}
+
+export type AttributeFields = { readonly [name: string]: AttrField }
+
+export interface AttrSchema {
+  readonly shape: AttributeFields
+}
 
 export const ID_ATTRIBUTE = "id"
 
@@ -75,19 +87,21 @@ function parsedJson(text: string): unknown[] {
 }
 
 function checked(
-  field: z.ZodType,
+  field: AttrField,
   readings: unknown[],
   owner: string,
   name: string,
   written: string,
 ): unknown {
   const results = readings.map((reading) => field.safeParse(reading))
-  const passed = results.find((result) => result.success)
-  if (passed) return passed.data
-  const issue = results[0]?.error?.issues[0]
+  for (const result of results) if (result.success) return result.data
+  const first = results[0]
+  const issue = first && !first.success ? first.error.issues[0] : undefined
   const message = issue?.message ?? "invalid"
   if (issue?.path.length) {
-    throw new Refusal(`${owner} ${[name, ...issue.path].join(".")} is invalid: ${message}`)
+    throw new Refusal(
+      `${owner} ${[name, ...issue.path].map(String).join(".")} is invalid: ${message}`,
+    )
   }
   throw new Refusal(`${owner} ${name} can't be "${written}": ${message}`)
 }

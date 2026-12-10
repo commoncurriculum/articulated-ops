@@ -9,7 +9,13 @@ describe("diffInline", () => {
     const result = diffInline(Fragment.from(schema.text(old)), Fragment.from(schema.text(next)), {
       compareMarks: true,
     })
-    return result && { ...result, middle: result.middle.map((node) => node.text).join("") }
+    return (
+      result && {
+        from: result.from,
+        to: result.to,
+        middle: result.middle.map((node) => node.text).join(""),
+      }
+    )
   }
 
   it("widens a change inside a word to the whole word", () => {
@@ -20,8 +26,9 @@ describe("diffInline", () => {
     expect(diff("a red ball", "a blue ball")).toEqual({ from: 2, to: 5, middle: "blue" })
   })
 
-  it("treats each emoji as one unit", () => {
+  it("treats each emoji as one unit, even one made of several code points", () => {
     expect(diff("hi 😀", "hi 😃")).toEqual({ from: 3, to: 5, middle: "😃" })
+    expect(diff("hi 👍🏽!", "hi 👍🏿!")).toEqual({ from: 3, to: 7, middle: "👍🏿" })
   })
 
   it("is null for the same text, and ignores marks unless asked to compare them", () => {

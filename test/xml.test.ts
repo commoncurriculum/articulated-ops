@@ -168,6 +168,7 @@ describe("XmlReader", () => {
     ])
     expect(reader.inline("\n  a \n", { trim: true }).map((node) => node.text)).toEqual(["a"])
     expect(reader.inline(" a ", { trim: true }).map((node) => node.text)).toEqual([" a "])
+    expect(reader.inline("\n a \n", { trim: true })[0]!.text).toBe(" a ")
   })
 
   it("reads a doc's own XML back as no change: spaces, line breaks and pre text included", () => {
@@ -265,6 +266,12 @@ describe("XmlReader", () => {
     expect(rewrite('<section id="base:0"><keep/></section>')).toBe(
       "<keep> takes the id of the node it keeps",
     )
+    expect(rewrite('<section id="base:0"><keep id="base:1">x</keep></section>')).toBe(
+      '<keep> holds no content; write it as <keep id="base:1"/>',
+    )
+    expect(rewrite('<section id="base:0"><keep id="base:1" at="2"/></section>')).toBe(
+      '<keep> has no attribute "at"',
+    )
     expect(rewrite('<keep id="base:1"/>')).toBe(
       "<keep> goes inside a node being rewritten, in place of a child",
     )
@@ -331,6 +338,11 @@ describe("inline nodes with content", () => {
       section("Card", paragraph(text("Cut 4 "), text("slices", ["bold"]), text("."))),
     )
     const [only] = idsOf(two, twoIds, "paragraph")
+    for (const find of [undefined, "4 slices"]) {
+      const content = find ? "4 wedges" : "Cut 4 wedges."
+      const tr = edit(two, twoIds, { op: "replace", in: only, find, content: [text(content)] })
+      expect(tr.doc.child(0).child(1).child(1).toJSON()).toEqual(text("wedges", ["bold"]).toJSON())
+    }
     for (const content of ["big slices", "slices too"]) {
       const tr = edit(two, twoIds, {
         op: "replace",

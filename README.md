@@ -20,10 +20,12 @@ try {
 
 The package ships TypeScript source, so the app's bundler compiles it. ProseMirror and
 articulated are peer dependencies: the app's own copies are used, so nodes and steps stay one
-type. zod is an optional one, for the attr schemas `XmlReader` can check attrs with.
+type. `XmlReader` can check attrs with zod objects, or anything with a `shape` of `safeParse`
+fields, without depending on zod.
 
 Ops: `replace`, `mark`, `set`, `insert`, `delete`, `split`, `join`, `rewrite`. Their shapes are
-the `Op` type in `src/edit.ts`.
+the `Op` type in `src/edit.ts`. Retyping a block with `set` replaces its opening, so the block
+gets a new id.
 
 ## XML
 

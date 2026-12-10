@@ -43,7 +43,7 @@ export type Op =
   /** Adds `mark` to the found text, or removes the marks of a type from it. */
   | { op: "mark"; in: string; find: string; nth?: number; action: "add"; mark: Mark }
   | { op: "mark"; in: string; find: string; nth?: number; action: "remove"; mark: MarkType }
-  /** Sets each block's attrs, and with `type` retypes it, keeping the attrs the new type has. */
+  /** Sets attrs, and with `type` retypes the block, which replaces its opening and so its id. */
   | { op: "set"; blocks: readonly { id: string; type?: NodeType; attrs: Attrs }[] }
   | {
       op: "insert"
@@ -109,9 +109,9 @@ class Editing {
       : "as-written"
     const { block, start, end } =
       find !== undefined ? this.find(within, find, nth) : this.whole(within)
-    const before = this.tr.steps.length
-    this.replaceInline(block, start, end, content, marks)
-    if (this.tr.steps.length === before) throw new Refusal("the text already reads that")
+    this.mustChange("the text already reads that", () =>
+      this.replaceInline(block, start, end, content, marks),
+    )
   }
 
   private whole(within: string): Hit {
@@ -132,15 +132,14 @@ class Editing {
     if (!block.node.type.allowsMarkType(type)) {
       throw new Refusal(`<${block.node.type.name}> can't hold <${type.name}>`)
     }
-    const before = this.tr.steps.length
-    this.change(`${op.action} <${type.name}>`, () =>
-      op.action === "add" ? this.tr.addMark(from, to, op.mark) : this.tr.removeMark(from, to, type),
+    const unchanged = `"${op.find}" ${op.action === "add" ? "already has" : "has no"} <${type.name}>`
+    this.mustChange(unchanged, () =>
+      this.change(`${op.action} <${type.name}>`, () =>
+        op.action === "add"
+          ? this.tr.addMark(from, to, op.mark)
+          : this.tr.removeMark(from, to, type),
+      ),
     )
-    if (this.tr.steps.length === before) {
-      throw new Refusal(
-        `"${op.find}" ${op.action === "add" ? "already has" : "has no"} <${type.name}>`,
-      )
-    }
   }
 
   private setOp({ blocks }: Extract<Op, { op: "set" }>) {
@@ -149,15 +148,13 @@ class Editing {
       if (type === undefined && Object.keys(attrs).length === 0) {
         throw new Refusal("set takes a type, attributes, or both")
       }
-      const before = this.tr.steps.length
-      if (type === undefined || type === located.node.type) {
-        this.setChangedAttrs(located, attrs)
-      } else {
-        this.setType(located, type, { ...keptAttrs(located.node, type), ...attrs }, id)
-      }
-      if (this.tr.steps.length === before) {
-        throw new Refusal(`${id} already has that type and those attributes`)
-      }
+      this.mustChange(`${id} already has that type and those attributes`, () => {
+        if (type === undefined || type === located.node.type) {
+          this.setChangedAttrs(located, attrs)
+        } else {
+          this.setType(located.pos, type, { ...keptAttrs(located.node, type), ...attrs }, id)
+        }
+      })
     }
   }
 
@@ -183,18 +180,10 @@ class Editing {
 
   private splitOp({ before, into }: Extract<Op, { op: "split" }>) {
     const { pos } = this.locate(before)
-    const $pos = this.doc.resolve(pos)
-    const parent = $pos.parent
-    if (
-      $pos.depth === 0 ||
-      !$pos.node(-1).canReplaceWith($pos.index(-1), $pos.index(-1) + 1, into.type)
-    ) {
-      throw new Refusal(
-        `${before} is inside a <${parent.type.name}>, which can't be split into a <${into.type.name}>`,
-      )
-    }
+    const parent = this.doc.resolve(pos).parent
+    if (parent === this.doc) throw new Refusal(`${before} is not inside a block to split`)
     const slice = new Slice(Fragment.from([parent.copy(), into]), 1, 1)
-    this.step(pos, pos, slice, `split the <${parent.type.name}> before ${before}`)
+    this.step(pos, pos, slice, `split the <${parent.type.name}> into a <${into.type.name}> there`)
   }
 
   private joinOp({ first: firstId, second: secondId, separator }: Extract<Op, { op: "join" }>) {
@@ -293,29 +282,14 @@ class Editing {
     if (!diff) return
 
     const at = block.pos + 1 + start
-    const inherited =
-      marks === "inherit" ? this.inheritedMarks(block, at, block.pos + 1 + end) : null
-    const middle = inherited ? diff.middle.map((unit) => unit.mark(inherited)) : diff.middle
+    const middle =
+      marks === "inherit" ? diff.middle.map((unit) => unit.mark(diff.replacedMarks)) : diff.middle
     this.replace(
       at + diff.from,
       at + diff.to,
       Fragment.from(middle),
       `replace text in <${block.node.type.name}>`,
     )
-  }
-
-  private inheritedMarks(block: Located, from: number, to: number): readonly Mark[] {
-    if (from === to) {
-      return from > block.pos + 1 ? (this.doc.resolve(from).nodeBefore?.marks ?? []) : []
-    }
-    let common: readonly Mark[] | null = null
-    this.doc.nodesBetween(from, to, (node) => {
-      if (!node.isInline) return true
-      const marks = node.marks
-      common = common === null ? marks : common.filter((mark) => mark.isInSet(marks))
-      return false
-    })
-    return common ?? []
   }
 
   /** Finds text in the plain text of the block `within`, or of the text blocks inside it. */
@@ -406,7 +380,7 @@ class Editing {
   }
 
   /** Checked first in the doc as earlier steps left it, as `setNodeMarkup` throws past them. */
-  private setType({ pos }: Located, type: NodeType, attrs: Attrs, id: string): void {
+  private setType(pos: number, type: NodeType, attrs: Attrs, id: string): void {
     refuseUnknownAttrs(type, Object.keys(attrs))
     const mapped = this.tr.mapping.map(pos, 1)
     const $pos = this.tr.doc.resolve(mapped)
@@ -433,6 +407,12 @@ class Editing {
   }
 
   /** ProseMirror throws a RangeError for a change it can't make. */
+  private mustChange(unchanged: string, make: () => void): void {
+    const before = this.tr.steps.length
+    make()
+    if (this.tr.steps.length === before) throw new Refusal(unchanged)
+  }
+
   private change(what: string, make: () => unknown): void {
     try {
       make()

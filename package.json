@@ -38,12 +38,6 @@
   "peerDependencies": {
     "articulated": "^1.4.0",
     "prosemirror-model": "^1.25.0",
-    "prosemirror-transform": "^1.12.0",
-    "zod": "^4.0.0"
-  },
-  "peerDependenciesMeta": {
-    "zod": {
-      "optional": true
-    }
+    "prosemirror-transform": "^1.12.0"
   }
 }

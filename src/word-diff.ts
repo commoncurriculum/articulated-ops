@@ -2,30 +2,51 @@ import { type Fragment, Mark, type Node as PMNode } from "prosemirror-model"
 
 const WORD = /[\p{L}\p{N}_']/u
 
+export interface InlineDiff {
+  from: number
+  to: number
+  middle: PMNode[]
+  /** The marks shared by the units replaced, or for an insertion, those of the unit beside it. */
+  replacedMarks: readonly Mark[]
+}
+
 /** The range of `old` to replace by whole words, and its replacement; null when nothing differs. */
 export function diffInline(
   old: Fragment,
   next: Fragment,
   { compareMarks }: { compareMarks: boolean },
-): { from: number; to: number; middle: PMNode[] } | null {
+): InlineDiff | null {
   const oldUnits = units(old)
   const nextUnits = units(next)
   const same = compareMarks ? sameTextAndMarks : sameText
   const { prefix, suffix } = changedWords(oldUnits, nextUnits, same)
   if (prefix === oldUnits.length && prefix === nextUnits.length) return null
+  const replaced = oldUnits.slice(prefix, oldUnits.length - suffix)
+  const beside = oldUnits[prefix - 1] ?? oldUnits[prefix]
   return {
     from: size(oldUnits.slice(0, prefix)),
     to: old.size - size(oldUnits.slice(oldUnits.length - suffix)),
     middle: nextUnits.slice(prefix, nextUnits.length - suffix),
+    replacedMarks:
+      replaced.length > 0
+        ? replaced.reduce<readonly Mark[]>(
+            (common, unit) => common.filter((mark) => mark.isInSet(unit.marks)),
+            replaced[0]!.marks,
+          )
+        : (beside?.marks ?? []),
   }
 }
 
-/** Each character (code point) of text as its own node, and each inline node. */
+const GRAPHEMES = new Intl.Segmenter(undefined, { granularity: "grapheme" })
+
+/** Each character (grapheme) of text as its own node, and each inline node. */
 function units(content: Fragment): PMNode[] {
   const out: PMNode[] = []
   content.forEach((node) => {
     if (!node.isText) return void out.push(node)
-    for (const char of node.text!) out.push(node.type.schema.text(char, node.marks))
+    for (const { segment } of GRAPHEMES.segment(node.text!)) {
+      out.push(node.type.schema.text(segment, node.marks))
+    }
   })
   return out
 }

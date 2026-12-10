@@ -1,3 +1,5 @@
+import { IdList } from "articulated"
+import { Schema } from "prosemirror-model"
 import type { Transform } from "prosemirror-transform"
 import { describe, expect, it } from "vitest"
 
@@ -332,11 +334,32 @@ describe("split", () => {
     expect(tr.doc.child(1).child(1).textContent).toBe("Share with a partner.")
   })
 
-  it("refuses a block whose parent the new block can't stand in for", () => {
-    const into = schema.nodes.section.create({ id: "new" }, schema.nodes.title.create())
-    expect(refusal(doc, idList, { op: "split", before: warmUp, into })).toContain(
-      "can't be split into a <section>",
+  it("refuses a split the doc can't hold, or of a block with no parent block", () => {
+    expect(refusal(doc, idList, { op: "split", before: share, into: paragraph() })).toContain(
+      "can't split the <section> into a <paragraph> there",
     )
+    const into = schema.nodes.section.create({ id: "new" }, schema.nodes.title.create())
+    expect(refusal(doc, idList, { op: "split", before: warmUp, into })).toBe(
+      `${warmUp} is not inside a block to split`,
+    )
+  })
+
+  it("splits a block into one that can only come after it", () => {
+    const boxed = new Schema({
+      nodes: {
+        doc: { content: "box tail?" },
+        box: { content: "paragraph+" },
+        tail: { content: "paragraph+" },
+        paragraph: { content: "text*" },
+        text: {},
+      },
+    })
+    const p = (value: string) => boxed.nodes.paragraph.create(null, boxed.text(value))
+    const two = boxed.nodes.doc.create(null, boxed.nodes.box.create(null, [p("a"), p("b")]))
+    const ids = IdList.new().insertAfter(null, { bunchId: "b", counter: 0 }, two.content.size)
+    const [, , second] = blockIds(two, ids)
+    const tr = edit(two, ids, { op: "split", before: second!, into: boxed.nodes.tail.create() })
+    expect(tr.doc.toString()).toBe('doc(box(paragraph("a")), tail(paragraph("b")))')
   })
 })
 
