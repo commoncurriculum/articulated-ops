@@ -190,6 +190,11 @@ class Editing {
     const { pos } = this.locate(before)
     const parent = this.doc.resolve(pos).parent
     if (parent === this.doc) throw new Refusal(`${before} is not inside a block to split`)
+    if (kindOf(into.type) !== "container") {
+      throw new Refusal(
+        `<${into.type.name}> holds no blocks, so it can't take the blocks from ${before} on`,
+      )
+    }
     const slice = new Slice(Fragment.from([parent.copy(), into]), 1, 1)
     this.step(pos, pos, slice, `split the <${parent.type.name}> into a <${into.type.name}> there`)
   }
@@ -363,14 +368,12 @@ class Editing {
       throw new Refusal(`${id} holds no blocks; use before or after`)
     }
     // The first place from that end where the blocks fit, so a required first or last child stays put.
-    const offsets: number[] = []
-    node.forEach((_child, offset) => offsets.push(offset))
-    offsets.push(node.content.size)
+    const inside = this.doc.resolve(pos + 1)
     for (let step = 0; step <= node.childCount; step++) {
       const index = at === "end" ? node.childCount - step : step
-      if (node.canReplace(index, index, nodes)) return pos + 1 + offsets[index]!
+      if (node.canReplace(index, index, nodes)) return inside.posAtIndex(index)
     }
-    return pos + 1 + (at === "end" ? node.content.size : 0)
+    return inside.posAtIndex(at === "end" ? node.childCount : 0)
   }
 
   /** One AttrStep per changed attr, so a concurrent edit to another attr still applies. */

@@ -436,9 +436,15 @@ describe("split", () => {
   })
 
   it("refuses a split the doc can't hold, or of a block with no parent block", () => {
-    expect(refusal(doc, idList, { op: "split", before: share, into: paragraph() })).toContain(
-      "can't split the <section> into a <paragraph> there",
+    const note = schema.nodes.note.create(null, paragraph())
+    expect(refusal(doc, idList, { op: "split", before: share, into: note })).toContain(
+      "can't split the <section> into a <note> there",
     )
+    for (const leaf of [paragraph(), schema.nodes.divider.create(), text("x")]) {
+      expect(refusal(doc, idList, { op: "split", before: share, into: leaf })).toBe(
+        `<${leaf.type.name}> holds no blocks, so it can't take the blocks from ${share} on`,
+      )
+    }
     const into = schema.nodes.section.create({ id: "new" }, schema.nodes.title.create())
     expect(refusal(doc, idList, { op: "split", before: warmUp, into })).toBe(
       `${warmUp} is not inside a block to split`,
