@@ -213,8 +213,8 @@ export class XmlReader {
   }
 
   private inlineFrom(parent: XmlElement, { trim, existing, holders }: InlineOptions): PMNode[] {
-    const nodes = this.inlineChildren(parent, [])
-    if (trim) this.trimLineBreaks(nodes, existing)
+    const written = this.inlineChildren(parent, [])
+    const nodes = trim ? this.trimLineBreaks(written, existing) : written
     const text = existing.textBetween(0, existing.size)
     const placeholder = nodes.some((node) => node.textContent.includes(OBJECT_CHARACTER))
     if (placeholder && !text.includes(OBJECT_CHARACTER)) {
@@ -226,35 +226,38 @@ export class XmlReader {
     return nodes
   }
 
-  private trimLineBreaks(nodes: PMNode[], existing: Fragment): void {
-    // Keeps the block's own edge whitespace where it sits next to the text, under any indentation.
-    const first = existing.firstChild?.isText ? existing.firstChild.text! : ""
-    const last = existing.lastChild?.isText ? existing.lastChild.text! : ""
-    const lead = LEADING_SPACE.exec(first)![0]
-    const tail = TRAILING_SPACE.exec(last)![0]
-    this.trimEnd(nodes, 0, LEADING_SPACE, (written) => (lead.startsWith(written) ? written : lead))
-    this.trimEnd(nodes, nodes.length - 1, TRAILING_SPACE, (written) =>
-      tail.endsWith(written) ? written : tail,
-    )
+  /** Keeps the block's own edge whitespace where it sits next to the text, under any indentation. */
+  private trimLineBreaks(nodes: PMNode[], existing: Fragment): PMNode[] {
+    const led = this.trimEdge(nodes, false, edgeRun(existing.content, false).run)
+    return this.trimEdge(led, true, edgeRun(existing.content, true).run)
   }
 
-  private trimEnd(
-    nodes: PMNode[],
-    index: number,
-    space: RegExp,
-    kept: (written: string) => string,
-  ): void {
-    const node = nodes[index]
-    if (!node?.isText) return
-    const match = space.exec(node.text!)!
-    const written = match[0]
-    if (!written.includes("\n")) return
-    const keep = kept(written)
-    if (keep === written) return
-    const text =
-      node.text!.slice(0, match.index) + keep + node.text!.slice(match.index + written.length)
-    if (text === "") nodes.splice(index, 1)
-    else nodes[index] = this.schema.text(text, node.marks)
+  private trimEdge(nodes: readonly PMNode[], atEnd: boolean, own: string): PMNode[] {
+    const { run, spans } = edgeRun(nodes, atEnd)
+    if (!run.includes("\n") || (atEnd ? own.endsWith(run) : own.startsWith(run)))
+      return nodes.slice()
+    // Drops pretty-printing from the outside in, so whitespace kept keeps the marks it's written with.
+    const outside = atEnd ? run.startsWith(own) : run.endsWith(own)
+    let drop = outside ? run.length - own.length : run.length
+    const texts = nodes.map((node) => node.text)
+    spans.forEach((span, k) => {
+      const i = atEnd ? nodes.length - 1 - k : k
+      const cut = Math.min(drop, span)
+      drop -= cut
+      const text = texts[i]!
+      texts[i] = atEnd ? text.slice(0, text.length - cut) : text.slice(cut)
+    })
+    if (!outside) {
+      const inner = atEnd ? nodes.length - spans.length : spans.length - 1
+      texts[inner] = atEnd ? texts[inner] + own : own + texts[inner]
+    }
+    return nodes.flatMap((node, i) =>
+      !node.isText || texts[i] === node.text
+        ? [node]
+        : texts[i] === ""
+          ? []
+          : [this.schema.text(texts[i]!, node.marks)],
+    )
   }
 
   /** Text as written; `inlineFrom` decides what its line breaks mean. */
@@ -402,6 +405,21 @@ function refuseLeafContent(element: XmlElement): void {
   if (childElements(element, `inside <${name}>, which ${rule}`).length > 0) {
     throw new Refusal(`<${name}> ${rule}`)
   }
+}
+
+/** The whitespace at one edge of `nodes`, across text nodes, and how much of it each node holds. */
+function edgeRun(nodes: readonly PMNode[], atEnd: boolean): { run: string; spans: number[] } {
+  let run = ""
+  const spans: number[] = []
+  for (let k = 0; k < nodes.length; k++) {
+    const node = nodes[atEnd ? nodes.length - 1 - k : k]!
+    if (!node.isText) break
+    const piece = (atEnd ? TRAILING_SPACE : LEADING_SPACE).exec(node.text!)![0]
+    run = atEnd ? piece + run : run + piece
+    spans.push(piece.length)
+    if (piece.length < node.text!.length) break
+  }
+  return { run, spans }
 }
 
 function excludesEither(a: Mark, b: Mark): boolean {

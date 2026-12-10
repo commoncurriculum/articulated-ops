@@ -571,6 +571,21 @@ describe("attrs", () => {
     expect(reader.inline("<bold><bold>x</bold></bold>", paragraph())[0]!.marks).toHaveLength(1)
   })
 
+  it("drops pretty-printing that runs into a mark", () => {
+    const bold = (xml: string) => reader.blocks(xml)[0]!.firstChild!.toJSON()
+    const x = text("x", ["bold"]).toJSON()
+    expect(bold("<paragraph><bold>x\n</bold>\n</paragraph>")).toEqual(x)
+    expect(bold("<paragraph>\n  <bold>\n    x\n  </bold>\n</paragraph>")).toEqual(x)
+    const { doc: one, idList: ids } = docWithIds(section("Card", paragraph(text("x", ["bold"]))))
+    const [id] = idsOf(one, ids, "paragraph")
+    const nodes = reader.rewrite(
+      `<paragraph id="${id}">\n      <bold>\n        x\n      </bold>\n    </paragraph>`,
+      one,
+      ids,
+    )
+    expect(edit(one, ids, { op: "rewrite", nodes }).steps).toEqual([])
+  })
+
   it("doesn't let a comment split text", () => {
     expect(reader.blocks("<paragraph>\n<!-- c -->\n  a</paragraph>")[0]!.textContent).toBe("a")
   })
