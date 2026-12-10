@@ -214,6 +214,27 @@ describe("set", () => {
       }),
     ).toContain("can't become a <divider>")
   })
+
+  it("refuses an attr the type doesn't have, and a block set twice", () => {
+    expect(
+      refusal(doc, idList, { op: "set", blocks: [{ id: warmUp, attrs: { colour: "red" } }] }),
+    ).toBe('<section> has no attribute "colour"')
+    expect(
+      refusal(doc, idList, {
+        op: "set",
+        blocks: [{ id: share, type: schema.nodes.heading, attrs: { tags: [] } }],
+      }),
+    ).toBe('<heading> has no attribute "tags"')
+    expect(
+      refusal(doc, idList, {
+        op: "set",
+        blocks: [
+          { id: warmUp, attrs: { color: "red" } },
+          { id: warmUp, attrs: { color: "blue" } },
+        ],
+      }),
+    ).toBe(`${warmUp} is set twice in the same set`)
+  })
 })
 
 describe("insert", () => {
@@ -289,6 +310,26 @@ describe("join", () => {
 })
 
 describe("rewrite", () => {
+  it("swaps a child of a container that holds a set number of children", () => {
+    const { doc: one, idList: ids } = docWithIds(
+      section(
+        "Card",
+        schema.nodes.pair.create(null, [paragraph(text("First.")), paragraph(text("Second."))]),
+      ),
+    )
+    const [pair] = idsOf(one, ids, "pair")
+    const [first] = idsOf(one, ids, "paragraph")
+    const nodes = reader.rewrite(
+      `<pair id="${pair}"><keep id="${first}"/><paragraph>New.</paragraph></pair>`,
+      one,
+      ids,
+    )
+    const tr = edit(one, ids, { op: "rewrite", nodes })
+    expect(tr.doc.child(0).child(1).toJSON()).toEqual(
+      schema.nodes.pair.create(null, [paragraph(text("First.")), paragraph(text("New."))]).toJSON(),
+    )
+  })
+
   it("diffs changed text, keeps <keep>, puts new blocks in and takes missing ones out", () => {
     const nodes = reader.rewrite(
       `<section id="${warmUp}">

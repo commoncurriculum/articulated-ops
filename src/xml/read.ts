@@ -92,12 +92,14 @@ export class XmlReader {
    * character. A find that isn't well-formed XML, such as a bare `&`, is the text as written.
    */
   find(xml: string): string {
+    let root: Element
     try {
-      return plainText(Fragment.from(this.inlineFrom(this.parse(xml), false)))
+      root = this.parse(xml)
     } catch (error) {
       if (error instanceof Refusal) return xml
       throw error
     }
+    return plainText(Fragment.from(this.inlineFrom(root, false)))
   }
 
   /**
@@ -220,8 +222,10 @@ export class XmlReader {
         if (!nodeType?.isInline) {
           throw new Refusal(`<${element.nodeName}> is not a mark or an inline node`)
         }
+        if (nodeType.isLeaf) refuseLeafContent(element)
+        const content = nodeType.isLeaf ? [] : this.inlineChildren(element, [])
         nodes.push(
-          this.createNode(nodeType, this.attributes(element.attributes, nodeType), [], marks),
+          this.createNode(nodeType, this.attributes(element.attributes, nodeType), content, marks),
         )
       }
     }

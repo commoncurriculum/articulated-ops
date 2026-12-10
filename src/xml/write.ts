@@ -35,9 +35,13 @@ function blockXml(node: PMNode, pos: number, idList: IdList, indent: string): st
 function inlineXml(block: PMNode): string {
   let xml = ""
   block.forEach((child) => {
+    const name = child.type.name
+    const open = `${name}${attributesXml(child.attrs, child.type.spec.attrs)}`
     const inner = child.isText
       ? escapeXml(child.text!)
-      : `<${child.type.name}${attributesXml(child.attrs, child.type.spec.attrs)}/>`
+      : child.isLeaf
+        ? `<${open}/>`
+        : `<${open}>${inlineXml(child)}</${name}>`
     xml += child.marks.reduceRight((wrapped, mark) => markXml(mark, wrapped), inner)
   })
   return xml

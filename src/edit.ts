@@ -136,11 +136,14 @@ class Editing {
   }
 
   private setOp({ blocks }: Extract<Op, { op: "set" }>) {
+    const seen = new Set<number>()
     for (const { id, type, attrs } of blocks) {
       if (type === undefined && Object.keys(attrs).length === 0) {
         throw new Refusal("set takes a type, attributes, or both")
       }
       const located = this.locate(id)
+      if (seen.has(located.pos)) throw new Refusal(`${id} is set twice in the same set`)
+      seen.add(located.pos)
       if (type === undefined || type === located.node.type) {
         this.setChangedAttrs(located, attrs)
       } else {
@@ -178,7 +181,7 @@ class Editing {
         `${before} is inside a <${parent.type.name}>, which can't be split into a <${into.type.name}>`,
       )
     }
-    const slice = new Slice(Fragment.from([parent.type.create(parent.attrs), into]), 1, 1)
+    const slice = new Slice(Fragment.from([parent.copy(), into]), 1, 1)
     this.step(pos, pos, slice, `split the <${parent.type.name}> before ${before}`)
   }
 
@@ -223,24 +226,26 @@ class Editing {
   }
 
   /**
-   * New children go in, and children written with their ids are rewritten in place (or kept),
-   * before children left out are deleted, so each step leaves a valid doc.
+   * Each run of new blocks takes the place of the children left out between the same two kept
+   * children, in one step, so a container that holds a set number of children can swap one.
    */
   private rewriteChildren(
     id: string,
     written: readonly (Rewrite | Keep | NewBlock)[],
     { node, pos }: Located,
   ): void {
-    const children: Located[] = []
-    node.forEach((child, offset) => children.push({ node: child, pos: pos + 1 + offset }))
-    const childAt = new Map(children.map((child) => [child.pos, child]))
-    const kept = new Set<Located>()
+    const childAt = new Map<number, Located>()
+    node.forEach((child, offset) =>
+      childAt.set(pos + 1 + offset, { node: child, pos: pos + 1 + offset }),
+    )
     let cursor = pos + 1
+    let previous: Located | undefined
     let pending: PMNode[] = []
 
-    const flush = () => {
-      if (pending.length === 0) return
-      this.replace(cursor, cursor, Fragment.from(pending), `insert those blocks into ${id}`)
+    const fillTo = (end: number) => {
+      if (pending.length > 0 || end > cursor) {
+        this.replace(cursor, end, Fragment.from(pending), `rewrite the children of ${id}`)
+      }
       pending = []
     }
 
@@ -253,25 +258,16 @@ class Editing {
       if (!existing) {
         throw new Refusal(`${child.id} is not a child of ${id}; rewrite can't move nodes`)
       }
-      if (kept.has(existing)) throw new Refusal(`${child.id} is written twice in ${id}`)
+      if (existing === previous) throw new Refusal(`${child.id} is written twice in ${id}`)
       if (existing.pos < cursor) {
         throw new Refusal(`${child.id} is out of order; rewrite can't move nodes`)
       }
-      flush()
-      kept.add(existing)
+      fillTo(existing.pos)
       if (child.kind !== "keep") this.rewriteNode(child, existing)
       cursor = existing.pos + existing.node.nodeSize
+      previous = existing
     }
-    flush()
-
-    for (const child of children.filter((c) => !kept.has(c))) {
-      this.replace(
-        child.pos,
-        child.pos + child.node.nodeSize,
-        Fragment.empty,
-        `delete <${child.node.type.name}>`,
-      )
-    }
+    fillTo(pos + node.nodeSize - 1)
   }
 
   /**
@@ -380,6 +376,7 @@ class Editing {
 
   /** One AttrStep per changed attr, so a concurrent edit to another attr still applies. */
   private setChangedAttrs({ node, pos }: Located, attrs: Attrs): void {
+    refuseUnknownAttrs(node.type, attrs)
     for (const [name, value] of Object.entries(attrs)) {
       if (!isEqual(node.attrs[name], value)) {
         this.tr.setNodeAttribute(this.tr.mapping.map(pos, 1), name, value)
@@ -388,6 +385,7 @@ class Editing {
   }
 
   private setType({ pos }: Located, type: NodeType, attrs: Attrs, id: string): void {
+    refuseUnknownAttrs(type, attrs)
     try {
       this.tr.setNodeMarkup(this.tr.mapping.map(pos, 1), type, attrs)
     } catch (error) {
@@ -411,6 +409,14 @@ class Editing {
 
 function contains(outer: Located, inner: Located): boolean {
   return inner.pos > outer.pos && inner.pos < outer.pos + outer.node.nodeSize
+}
+
+/** ProseMirror would drop an attr its type doesn't have, so the op would quietly do nothing. */
+function refuseUnknownAttrs(type: NodeType, attrs: Attrs): void {
+  const specs = type.spec.attrs ?? {}
+  for (const name of Object.keys(attrs)) {
+    if (!Object.hasOwn(specs, name)) throw new Refusal(`<${type.name}> has no attribute "${name}"`)
+  }
 }
 
 function keptAttrs(node: PMNode, type: NodeType): Record<string, unknown> {

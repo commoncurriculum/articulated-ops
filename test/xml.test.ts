@@ -240,6 +240,62 @@ describe("find text copied from the XML", () => {
     expect(reader.find("plain")).toBe("plain")
     expect(reader.find("Tom & Ada")).toBe("Tom & Ada")
   })
+
+  it("refuses a find that is XML but not inline content", () => {
+    expect(refused(() => reader.find("<paragraph>hi</paragraph>"))).toBe(
+      "<paragraph> is not a mark or an inline node",
+    )
+  })
+})
+
+describe("inline nodes with content", () => {
+  const { doc: one, idList: ids } = docWithIds(
+    section(
+      "Card",
+      paragraph(
+        text("a "),
+        schema.nodes.footnote.create(null, schema.text("note", [schema.marks.bold.create()])),
+        text(" target here"),
+      ),
+    ),
+  )
+  const xml = "<footnote><bold>note</bold></footnote>"
+
+  it("writes and reads their content", () => {
+    expect(toXml(one, ids)).toContain(`>a ${xml} target here</paragraph>`)
+    const [read] = reader.inline(`a ${xml} target here`, { trim: true }).slice(1, 2)
+    expect(read.toJSON()).toEqual(one.child(0).child(1).child(1).toJSON())
+  })
+
+  it("finds text after them, and finds them as copied from the XML", () => {
+    const [only] = [...toXml(one, ids).matchAll(/<paragraph id="([^"]+)"/g)].map((m) => m[1])
+    const tr = edit(one, ids, {
+      op: "mark",
+      in: only,
+      find: "target",
+      action: "add",
+      mark: schema.marks.highlight.create(),
+    })
+    const marked = tr.doc.child(0).child(1).child(3)
+    expect(marked.text).toBe("target")
+    expect(marked.marks.map((mark) => mark.type.name)).toEqual(["highlight"])
+    const replaced = edit(one, ids, {
+      op: "replace",
+      in: only,
+      find: reader.find(`a ${xml}`),
+      content: [text("b")],
+    })
+    expect(replaced.doc.child(0).child(1).textContent).toBe("b target here")
+  })
+})
+
+it("reads null as null for any attr, as toXml writes it", () => {
+  expect(reader.attributes([{ name: "name", value: "null" }], schema.nodes.mention)).toEqual({
+    name: null,
+  })
+  expect(reader.attributes([{ name: "level", value: "null" }], schema.nodes.heading)).toEqual({
+    level: null,
+  })
 })
 
 it("leaves out a section's own id attr, which the XML's id stands in for", () => {

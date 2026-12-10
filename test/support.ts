@@ -6,7 +6,10 @@ import * as z from "zod"
 import { edit, type Op, Refusal } from "../src"
 import { toXml, XmlReader, type XmlParser } from "../src/xml"
 
-/** Sections that must open with a title, like a card, and notes that hold only paragraphs. */
+/**
+ * Sections that must open with a title, like a card, notes that hold only paragraphs, pairs that
+ * hold exactly two, and footnotes: inline nodes with text inside.
+ */
 export const schema = new Schema({
   nodes: {
     doc: { content: "section+" },
@@ -18,9 +21,11 @@ export const schema = new Schema({
     paragraph: { content: "inline*", group: "block", attrs: { tags: { default: [] } } },
     heading: { content: "inline*", group: "block", attrs: { level: { default: 2 } } },
     note: { content: "paragraph+", group: "block" },
+    pair: { content: "paragraph paragraph", group: "block" },
     divider: { group: "block" },
     text: { group: "inline" },
     mention: { group: "inline", inline: true, attrs: { name: { default: "" } } },
+    footnote: { group: "inline", inline: true, content: "text*" },
   },
   marks: {
     bold: {},

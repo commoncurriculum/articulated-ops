@@ -201,14 +201,39 @@ function rawFieldValue(field: z.ZodType, written: Written): unknown {
     }
     return written
   }
-  if (written === "null" && field.safeParse(null).success) return null
-  if (written === "[]" && base instanceof z.ZodArray) return []
-  if (written === "{}" && (base instanceof z.ZodObject || base instanceof z.ZodRecord)) return {}
-  if (base instanceof z.ZodBoolean) {
-    if (written === "true") return true
-    if (written === "false") return false
+  return readLeaf(written, fieldHint(base), field.safeParse(null).success)
+}
+
+/** What a leaf's text is read as; "text" keeps it as written, "unknown" guesses. */
+type Hint = "text" | "number" | "boolean" | "array" | "object" | "unknown"
+
+/** A shape this doesn't know, such as a union or a pipe, is read as text, then guessed. */
+function fieldHint(base: z.ZodType): Hint {
+  if (base instanceof z.ZodNumber) return "number"
+  if (base instanceof z.ZodBoolean) return "boolean"
+  if (base instanceof z.ZodArray) return "array"
+  if (base instanceof z.ZodObject || base instanceof z.ZodRecord) return "object"
+  return "text"
+}
+
+function sampleHint(sample: unknown): Hint {
+  if (sample === null || sample === undefined) return "unknown"
+  if (Array.isArray(sample)) return "array"
+  const type = typeof sample
+  return type === "number" || type === "boolean" || type === "object" ? type : "text"
+}
+
+/** The one rule for an attribute's text: `null`, `[]`, `{}`, booleans and numbers. */
+function readLeaf(written: string, hint: Hint, nullable: boolean): unknown {
+  const guess = hint === "unknown"
+  if (written === "null" && nullable) return null
+  if (written === "[]" && (guess || hint === "array")) return []
+  if (written === "{}" && (guess || hint === "object")) return {}
+  if ((written === "true" || written === "false") && (guess || hint === "boolean")) {
+    return written === "true"
   }
-  if (base instanceof z.ZodNumber && written.trim() !== "") return Number(written)
+  const number = Number(written)
+  if ((guess || hint === "number") && written.trim() !== "" && !Number.isNaN(number)) return number
   return written
 }
 
@@ -239,38 +264,23 @@ function castToSample(sample: unknown, written: Written, owner: string, path: st
       ]),
     )
   }
-  if (sample === undefined || sample === null) return guessed(written)
-  if (typeof sample === "string") return written
-  if (written === "null") return null
-  if (typeof sample === "number") {
-    const number = Number(written)
-    if (written.trim() === "" || Number.isNaN(number)) {
-      throw new Refusal(`${owner} ${path} is a number, not "${written}"`)
-    }
-    return number
+  const hint = sampleHint(sample)
+  const value = readLeaf(written, hint, true)
+  if (value === null || hint === "text" || hint === "unknown") return value
+  if (hint === "number" && typeof value !== "number") {
+    throw new Refusal(`${owner} ${path} is a number, not "${written}"`)
   }
-  if (typeof sample === "boolean") {
-    if (written !== "true" && written !== "false") {
-      throw new Refusal(`${owner} ${path} is true or false, not "${written}"`)
-    }
-    return written === "true"
+  if (hint === "boolean" && typeof value !== "boolean") {
+    throw new Refusal(`${owner} ${path} is true or false, not "${written}"`)
   }
-  if (written === (Array.isArray(sample) ? "[]" : "{}")) return Array.isArray(sample) ? [] : {}
-  throw new Refusal(`${owner} ${path} is written as ${path}.<key> attributes`)
+  if ((hint === "array" || hint === "object") && typeof value === "string") {
+    throw new Refusal(`${owner} ${path} is written as ${path}.<key> attributes`)
+  }
+  return value
 }
 
 function guessedAll(written: Written): unknown {
-  if (typeof written === "string") return guessed(written)
+  if (typeof written === "string") return readLeaf(written, "unknown", true)
   if (Array.isArray(written)) return written.map(guessedAll)
   return Object.fromEntries(Object.entries(written).map(([key, value]) => [key, guessedAll(value)]))
-}
-
-/** Text with no current value or default to type it. */
-function guessed(written: string): unknown {
-  if (written === "null") return null
-  if (written === "[]") return []
-  if (written === "{}") return {}
-  if (written === "true" || written === "false") return written === "true"
-  const number = Number(written)
-  return written.trim() !== "" && !Number.isNaN(number) ? number : written
 }
