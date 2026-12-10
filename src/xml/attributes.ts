@@ -1,7 +1,7 @@
 import { isEqual } from "lodash-es"
 import { type Attrs, type MarkType, NodeType } from "prosemirror-model"
 
-import { type AttrSpecs, attrSpecs, refuseUnknownAttrs } from "../attrs"
+import { type AttrSpecs, attrSpecs, passesValidate, refuseUnknownAttrs } from "../attrs"
 import { Refusal } from "../refusal"
 import { xmlAttribute } from "./escape"
 
@@ -92,18 +92,7 @@ function validated(
   name: string,
   written: string,
 ): unknown {
-  const passes = (value: unknown) => {
-    if (typeof validate === "string") {
-      return validate.split("|").includes(value === null ? "null" : typeof value)
-    }
-    try {
-      validate(value)
-      return true
-    } catch {
-      return false
-    }
-  }
-  const reading = readings.find(passes)
+  const reading = readings.find((value) => passesValidate(validate, value))
   if (reading === undefined) throw new Refusal(`${owner} ${name} can't be "${written}"`)
   return reading
 }

@@ -428,28 +428,45 @@ describe("attrs", () => {
     expect(block!.attrs).toEqual({ constructor: "x" })
   })
 
-  it("refuses an attr a zod field takes but its validate doesn't", () => {
+  it("refuses an attr a zod field takes but its validate doesn't, whatever validate throws", () => {
+    const numeric = (value: unknown) => {
+      if (typeof value !== "number") throw new Error("not a number")
+    }
     const sized = new Schema({
       nodes: {
-        doc: { content: "p+" },
-        p: { content: "text*", attrs: { size: { default: 1, validate: "number" } } },
+        doc: { content: "(p | q)+" },
+        p: { content: "text*", attrs: { size: { default: 1, validate: numeric } } },
+        q: { content: "text*", attrs: { size: { default: 1, validate: numeric } } },
         text: {},
       },
+      marks: { link: { attrs: { href: { validate: "string" } } } },
     })
+    const loose = z.union([z.number(), z.string()])
     const sizedReader = new XmlReader({
       schema: sized,
       parser,
-      attrSchemas: { p: z.object({ size: z.union([z.number(), z.string()]) }) },
+      attrSchemas: { p: z.object({ size: loose }), link: z.object({ href: loose }) },
     })
-    expect(refused(() => sizedReader.blocks('<p size="big">a</p>'))).toContain(
-      "<p> can't have those attributes",
+    expect(refused(() => sizedReader.blocks('<p size="big">a</p>'))).toBe(
+      '<p> size can\'t be "big"',
+    )
+    expect(refused(() => sizedReader.blocks('<p><link href="5">a</link></p>'))).toBe(
+      "<link> href can't be 5",
     )
     const one = sized.nodes.doc.create(null, sized.nodes.p.create(null, sized.text("a")))
     const ids = IdList.new().insertAfter(null, { bunchId: "s", counter: 0 }, one.content.size)
-    const id = toXml(one, ids).match(/<p id="([^"]+)"/)![1]
+    const id = toXml(one, ids).match(/<p id="([^"]+)"/)![1]!
     const nodes = sizedReader.rewrite(`<p id="${id}" size="big">a</p>`, one, ids)
-    expect(refused(() => edit(one, ids, { op: "rewrite", nodes }))).toContain(
-      "can't set size on <p>",
+    expect(refused(() => edit(one, ids, { op: "rewrite", nodes }))).toBe('<p> size can\'t be "big"')
+    const retype = { id, type: sized.nodes.q, attrs: { size: "big" } }
+    expect(refused(() => edit(one, ids, { op: "set", blocks: [retype] }))).toBe(
+      '<q> size can\'t be "big"',
+    )
+  })
+
+  it("refuses <text>, which is written as text", () => {
+    expect(refused(() => reader.inline("a<text/>b", paragraph()))).toBe(
+      "<text> is not a mark or an inline node",
     )
   })
 

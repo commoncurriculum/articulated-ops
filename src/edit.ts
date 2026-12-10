@@ -18,7 +18,7 @@ import {
   Transform,
 } from "prosemirror-transform"
 
-import { attrSpecs, refuseMissingAttrs, refuseUnknownAttrs } from "./attrs"
+import { attrSpecs, refuseInvalidAttrs, refuseMissingAttrs, refuseUnknownAttrs } from "./attrs"
 import { locateBlock, type Located } from "./ids"
 import { kindOf } from "./kind"
 import { Refusal } from "./refusal"
@@ -389,6 +389,7 @@ class Editing {
   /** One AttrStep per changed attr, so a concurrent edit to another attr still applies. */
   private setChangedAttrs({ node, pos }: Located, attrs: Attrs): void {
     refuseUnknownAttrs(node.type, Object.keys(attrs))
+    refuseInvalidAttrs(node.type, attrs)
     for (const [name, value] of Object.entries(attrs)) {
       if (!isEqual(node.attrs[name], value)) {
         this.apply(
@@ -412,13 +413,8 @@ class Editing {
       throw new Refusal(`${id} can't become a <${type.name}>, which can't hold its content`)
     }
     refuseMissingAttrs(type, attrs)
-    try {
-      this.tr.setNodeMarkup(mapped, type, attrs)
-    } catch (error) {
-      // An attr its `validate` refuses.
-      if (!(error instanceof RangeError)) throw error
-      throw new Refusal(`can't make ${id} a <${type.name}>: ${error.message}`)
-    }
+    refuseInvalidAttrs(type, attrs)
+    this.tr.setNodeMarkup(mapped, type, attrs)
   }
 
   /** An insert (`from` = `to`) lands before content earlier steps put at the same place. */
@@ -429,14 +425,7 @@ class Editing {
   }
 
   private apply(step: Step, what: string): void {
-    let failed: string | null
-    try {
-      failed = this.tr.maybeStep(step).failed
-    } catch (error) {
-      // An attr its `validate` refuses.
-      if (!(error instanceof RangeError)) throw error
-      failed = error.message
-    }
+    const { failed } = this.tr.maybeStep(step)
     if (failed) throw new Refusal(`can't ${what}: ${failed}`)
   }
 

@@ -9,7 +9,7 @@ import {
   type Schema,
 } from "prosemirror-model"
 
-import { refuseMissingAttrs } from "../attrs"
+import { refuseInvalidAttrs, refuseMissingAttrs } from "../attrs"
 import type { Keep, Rewrite } from "../edit"
 import { locateBlock } from "../ids"
 import { kindOf } from "../kind"
@@ -258,11 +258,12 @@ export class XmlReader {
       if (markType) {
         const attrs = this.attributes(Array.from(child.attributes), markType)
         refuseMissingAttrs(markType, attrs)
+        refuseInvalidAttrs(markType, attrs)
         nodes.push(...this.inlineChildren(child, markType.create(attrs).addToSet(marks)))
         continue
       }
       const nodeType = this.schema.nodes[child.nodeName]
-      if (!nodeType?.isInline) {
+      if (!nodeType?.isInline || nodeType.isText) {
         throw new Refusal(`<${child.nodeName}> is not a mark or an inline node`)
       }
       if (nodeType.isLeaf) refuseLeafContent(child)
@@ -302,16 +303,12 @@ export class XmlReader {
     marks: readonly Mark[] = [],
   ): PMNode {
     refuseMissingAttrs(type, attrs)
+    refuseInvalidAttrs(type, attrs)
     const fragment = Fragment.from(content)
     if (!type.validContent(fragment)) {
       throw new Refusal(`<${type.name}> cannot hold that content`)
     }
-    try {
-      return type.create(attrs, fragment, marks)
-    } catch (error) {
-      if (!(error instanceof RangeError)) throw error
-      throw new Refusal(`<${type.name}> can't have those attributes: ${error.message}`)
-    }
+    return type.create(attrs, fragment, marks)
   }
 
   /**
