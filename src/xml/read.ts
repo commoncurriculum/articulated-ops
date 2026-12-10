@@ -228,6 +228,8 @@ export class XmlReader {
 
   /** Keeps the block's own edge whitespace where it sits next to the text, under any indentation. */
   private trimLineBreaks(nodes: PMNode[], existing: Fragment): PMNode[] {
+    const whole = blankKeepingOwn(nodes, existing)
+    if (whole) return whole
     const led = this.trimEdge(nodes, false, edgeRun(existing.content, false).run)
     return this.trimEdge(led, true, edgeRun(existing.content, true).run)
   }
@@ -420,6 +422,34 @@ function edgeRun(nodes: readonly PMNode[], atEnd: boolean): { run: string; spans
     if (piece.length < node.text!.length) break
   }
   return { run, spans }
+}
+
+/**
+ * Written text that is all whitespace has no text to tell its two edges apart, so a block that is
+ * all whitespace itself is found inside it where the pretty-printing would end: at the first
+ * node's end or last line break, or the last node's start or first line break.
+ */
+function blankKeepingOwn(nodes: readonly PMNode[], existing: Fragment): PMNode[] | null {
+  const written = Fragment.from(nodes)
+  const text = written.textBetween(0, written.size)
+  if (!nodes.every((node) => node.isText) || !/^[ \t\r\n]*\n[ \t\r\n]*$/.test(text)) return null
+  const size = existing.size
+  const first = nodes[0]!.text!
+  const last = nodes.at(-1)!.text!
+  const starts = [
+    0,
+    first.length,
+    first.lastIndexOf("\n") + 1,
+    text.length - size,
+    text.length - last.length - size,
+    text.length - last.length + last.indexOf("\n") - size,
+  ]
+  for (const start of starts) {
+    if (start < 0 || start + size > text.length) continue
+    const kept = written.cut(start, start + size)
+    if (kept.eq(existing)) return kept.content.slice()
+  }
+  return null
 }
 
 function excludesEither(a: Mark, b: Mark): boolean {

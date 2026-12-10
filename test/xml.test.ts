@@ -586,6 +586,25 @@ describe("attrs", () => {
     expect(edit(one, ids, { op: "rewrite", nodes }).steps).toEqual([])
   })
 
+  it("keeps the marks of a block that is all whitespace under pretty-printing", () => {
+    const blocks = [
+      [text("  ", ["bold"])],
+      [text("\n", ["bold"])],
+      [text(" ", ["bold"]), text(" ", ["highlight"])],
+      [text(" ", ["bold"]), text(" ")],
+      [text(" "), text(" ", ["bold"])],
+    ]
+    for (const content of blocks) {
+      const { doc: one, idList: ids } = docWithIds(section("Card", paragraph(...content)))
+      const [id] = idsOf(one, ids, "paragraph")
+      const xml = toXml(one, ids)
+      const open = `<paragraph id="${id}">`
+      const inner = xml.slice(xml.indexOf(open) + open.length, xml.lastIndexOf("</paragraph>"))
+      const nodes = reader.rewrite(`${open}\n      ${inner}\n    </paragraph>`, one, ids)
+      expect(edit(one, ids, { op: "rewrite", nodes }).steps).toEqual([])
+    }
+  })
+
   it("doesn't let a comment split text", () => {
     expect(reader.blocks("<paragraph>\n<!-- c -->\n  a</paragraph>")[0]!.textContent).toBe("a")
   })
