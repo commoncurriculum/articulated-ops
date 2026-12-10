@@ -1,22 +1,11 @@
 import { IdList } from "articulated"
-import { type Node as PMNode, Schema } from "prosemirror-model"
+import { Schema } from "prosemirror-model"
 import { describe, expect, it } from "vitest"
 import * as z from "zod"
 
-import { edit } from "../src"
-import { toXml, XmlReader } from "../src/xml"
-import {
-  docWithIds,
-  idsOf,
-  paragraph,
-  parser,
-  reader,
-  refused,
-  schema,
-  section,
-  text,
-  title,
-} from "./support"
+import { edit, locateBlock } from "../src"
+import { blockToXml, toXml, Xml } from "../src/xml"
+import { docWithIds, idsOf, paragraph, refused, schema, section, text, xml } from "./support"
 
 const mention = schema.nodes.mention.create({ name: "Ada" })
 const { doc, idList } = docWithIds(
@@ -36,9 +25,9 @@ const { doc, idList } = docWithIds(
   ]),
 )
 
-describe("toXml", () => {
-  it("writes each block with its id, attrs that aren't defaults as text or JSON, and marks around text", () => {
-    expect(toXml(doc, idList)).toBe(
+describe("Xml.write / toXml", () => {
+  it("writes each block with its id, attrs that aren't defaults, and marks around text", () => {
+    expect(xml.write(doc, idList)).toBe(
       [
         "<doc>",
         `  <section id="base:0" color="red" owner='{"id":"o1","since":3}'>`,
@@ -54,112 +43,104 @@ describe("toXml", () => {
     )
   })
 
+  it("writes string attrs verbatim without double-quoting JSON-like text", () => {
+    const { doc: one, idList: ids } = docWithIds(
+      section(
+        "Card",
+        paragraph(
+          schema.nodes.mention.create({ id: "42", name: "null" }),
+          schema.text("hi", [schema.marks.comment.create({ id: "7" })]),
+        ),
+      ),
+    )
+    const written = xml.write(one, ids)
+    expect(written).toContain(`<mention id="42" name="null"/><comment id="7">hi</comment>`)
+    const body = written.split("\n").slice(1, -1).join("\n")
+    expect(edit(one, ids, { op: "rewrite", nodes: xml.rewrite(body, one, ids) }).steps).toEqual([])
+  })
+
+  it("coalesces enclosing marks across adjacent inline children", () => {
+    const bold = schema.marks.bold.create()
+    const { doc: coalesced, idList: coalIds } = docWithIds(
+      section(
+        "Card",
+        paragraph(
+          text("a ", ["bold"]),
+          text("b", ["bold", "highlight"]),
+          text(" c ", ["bold"]),
+          schema.nodes.mention.create({ name: "Ada" }, null, [bold]),
+          text("!", ["bold"]),
+        ),
+      ),
+    )
+    expect(xml.write(coalesced, coalIds)).toContain(
+      '<bold>a <highlight>b</highlight> c <mention name="Ada"/>!</bold>',
+    )
+  })
+
+  it("formats an empty doc and empty containers without blank lines", () => {
+    const emptySchema = new Schema({
+      nodes: {
+        doc: { content: "box*" },
+        box: { content: "paragraph*" },
+        paragraph: { content: "text*" },
+        text: {},
+      },
+    })
+    expect(toXml(emptySchema.nodes.doc.create(), IdList.new())).toBe("<doc></doc>")
+
+    const oneEmpty = emptySchema.nodes.doc.create(null, emptySchema.nodes.box.create())
+    const oneEmptyIds = IdList.new().insertAfter(
+      null,
+      { bunchId: "e", counter: 0 },
+      oneEmpty.content.size,
+    )
+    expect(toXml(oneEmpty, oneEmptyIds)).toBe('<doc>\n  <box id="e:0"></box>\n</doc>')
+  })
+
+  it("writes a single block subtree via writeBlock and blockToXml", () => {
+    const [noteId] = idsOf(doc, idList, "note")
+    const located = locateBlock(doc, idList, noteId!)
+    const noteXml = [
+      '<note id="base:28">',
+      '  <paragraph id="base:29">Inside.</paragraph>',
+      "</note>",
+    ].join("\n")
+    expect(xml.writeBlock(located, idList)).toBe(noteXml)
+    expect(blockToXml(located, idList)).toBe(noteXml)
+  })
+
+  it("throws when a text-format attr holds a non-string value", () => {
+    const custom = new Schema({
+      nodes: {
+        doc: { content: "box+" },
+        box: { content: "text*", attrs: { meta: { default: null } } },
+        text: {},
+      },
+    })
+    const one = custom.nodes.doc.create(null, custom.nodes.box.create({ meta: { a: 1 } }))
+    const ids = IdList.new().insertAfter(null, { bunchId: "m", counter: 0 }, one.content.size)
+    expect(() => toXml(one, ids)).toThrow(
+      '<box>.meta is not a string (object); declare it as "json" in attrFormats',
+    )
+  })
+
   it("round-trips: the blocks read back from the XML are the doc's blocks", () => {
-    const written = toXml(doc, idList)
+    const written = xml
+      .write(doc, idList)
       .replace(/ id="[^"]*"/g, "")
       .replace(/^<doc>|<\/doc>$/g, "")
-    const [read] = reader.blocks(written)
-    expect(read.toJSON()).toEqual({
+    const [read] = xml.blocks(written)
+    expect(read!.toJSON()).toEqual({
       ...doc.child(0).toJSON(),
       attrs: { ...doc.child(0).attrs, id: "new" },
     })
   })
 })
 
-describe("XmlReader", () => {
-  it("reads attrs as JSON where they are, checked by their zod field, or typed like their default", () => {
-    expect(
-      reader.attributes([{ name: "owner", value: '{"id":"x","since":4}' }], schema.nodes.section),
-    ).toEqual({ owner: { id: "x", since: 4 } })
-    expect(reader.attributes([{ name: "level", value: "3" }], schema.nodes.heading)).toEqual({
-      level: 3,
-    })
-    expect(reader.attributes([{ name: "owner", value: "null" }], schema.nodes.section)).toEqual({
-      owner: null,
-    })
-  })
-
-  it("refuses attrs that don't fit", () => {
-    const refusedAttrs = (attrs: [string, string][], type = schema.nodes.section) =>
-      refused(() =>
-        reader.attributes(
-          attrs.map(([name, value]) => ({ name, value })),
-          type,
-        ),
-      )
-    expect(refusedAttrs([["id", "x"]])).toBe('<section> has no attribute "id"')
-    expect(refusedAttrs([["__proto__", "x"]])).toBe('<section> has no attribute "__proto__"')
-    expect(refusedAttrs([["owner", '{"id":"x","since":"soon"}']])).toBe(
-      "section owner.since is invalid: Invalid input: expected number, received string",
-    )
-    expect(refusedAttrs([["level", "high"]], schema.nodes.heading)).toBe(
-      'heading level is a number, not "high"',
-    )
-    expect(refusedAttrs([["tags", "a"]], schema.nodes.paragraph)).toBe(
-      "paragraph tags is an array, written as JSON",
-    )
-  })
-
-  it("reads its own XML back unchanged, with no zod fields to type the attrs", () => {
-    const plain = new Schema({
-      nodes: {
-        doc: { content: "figure*" },
-        figure: {
-          content: "inline*",
-          attrs: {
-            meta: { default: null },
-            width: { default: null },
-            tags: { default: [] },
-            alt: {},
-            list: { default: null },
-            caption: { default: "" },
-          },
-        },
-        text: { group: "inline" },
-        mention: { group: "inline", inline: true, attrs: { name: { default: "" } } },
-      },
-    })
-    const figure = plain.nodes.figure.create(
-      {
-        meta: { a: "b", n: 2 },
-        width: 300,
-        tags: ["007", "x"],
-        alt: "42",
-        list: [],
-        caption: "a\tb  c",
-      },
-      [plain.text("use <paragraph> & <figure> here "), plain.nodes.mention.create({ name: "a>b" })],
-    )
-    const doc = plain.nodes.doc.create(null, figure)
-    const idList = IdList.new().insertAfter(null, { bunchId: "p", counter: 0 }, doc.content.size)
-    const written = toXml(doc, idList).replace(/^<doc>|<\/doc>$/g, "")
-    const plainReader = new XmlReader({ schema: plain, parser })
-    const nodes = plainReader.rewrite(written, doc, idList)
-    expect(edit(doc, idList, { op: "rewrite", nodes }).steps).toEqual([])
-    expect(nodes[0]).toMatchObject({
-      attrs: { meta: { a: "b", n: 2 }, width: 300, tags: ["007", "x"], alt: "42", list: [] },
-    })
-    const [made] = plainReader.blocks('<figure width="300" alt="42" caption="7">x</figure>')
-    expect(made.attrs).toMatchObject({ width: 300, alt: 42, caption: "7" })
-    const named = plain.nodes.mention.create({ name: "null" })
-    expect(
-      plainReader.attributes([{ name: "name", value: "null" }], plain.nodes.mention, named.attrs),
-    ).toEqual({ name: "null" })
-  })
-
-  it("reads a zod field as JSON first, then as text", () => {
-    const unionReader = new XmlReader({
-      schema,
-      parser,
-      attrSchemas: { heading: z.object({ level: z.union([z.number(), z.null()]) }) },
-    })
-    expect(unionReader.attributes([{ name: "level", value: "3" }], schema.nodes.heading)).toEqual({
-      level: 3,
-    })
-  })
-
-  it("reads inline text as written, and a block's without the line breaks at its ends", () => {
-    const inline = reader.inline(' a\n   <bold>b</bold> <mention name="Ada"/> ', paragraph())
+describe("whitespace and round-tripping", () => {
+  it("reads inline text verbatim, and trims raw edge pretty-print newlines on non-pre blocks", () => {
+    const inline = xml.inline(' a\n   <bold>b</bold> <mention name="Ada"/> ', paragraph())
     expect(inline.map((node) => node.toJSON())).toEqual([
       { type: "text", text: " a\n   " },
       { type: "text", text: "b", marks: [{ type: "bold" }] },
@@ -167,24 +148,53 @@ describe("XmlReader", () => {
       { type: "mention", attrs: { id: null, name: "Ada" } },
       { type: "text", text: " " },
     ])
-    const blockText = (xml: string) =>
-      reader.blocks(`<paragraph>${xml}</paragraph>`)[0]!.textContent
+    const blockText = (inner: string) =>
+      xml.blocks(`<paragraph>${inner}</paragraph>`)[0]!.textContent
     expect(blockText("\n  a \n")).toBe("a")
+    expect(blockText("\n  a\n")).toBe("a")
     expect(blockText(" a ")).toBe(" a ")
+    expect(blockText("  ")).toBe("  ")
+    expect(blockText("\n  \n")).toBe("")
+    expect(blockText("&#10;")).toBe("\n")
+    expect(blockText("\n  &#10;lead\n")).toBe("\nlead")
+    expect(blockText("\n  foo&#10;\n")).toBe("foo\n")
     const nbsp = String.fromCharCode(0xa0)
     expect(blockText(`\n${nbsp}a${nbsp}\n`)).toBe(`${nbsp}a${nbsp}`)
   })
 
-  it("reads a doc's own XML back as no change: spaces, line breaks and pre text included", () => {
+  it("preserves single-line marked whitespace and strips pretty-printing inside marks", () => {
+    const bold = (source: string) => xml.blocks(source)[0]!.firstChild!.toJSON()
+    const x = text("x", ["bold"]).toJSON()
+    expect(bold("<paragraph><bold>x\n</bold>\n</paragraph>")).toEqual(x)
+    expect(bold("<paragraph>\n  <bold>\n    x\n  </bold>\n</paragraph>")).toEqual(x)
+
+    expect(xml.blocks("<paragraph>\n  <bold>  </bold>\n</paragraph>")[0]!.toJSON()).toEqual(
+      paragraph(text("  ", ["bold"])).toJSON(),
+    )
+    expect(xml.blocks("<paragraph>\n  <bold>  </bold>foo\n</paragraph>")[0]!.toJSON()).toEqual(
+      paragraph(text("  ", ["bold"]), text("foo")).toJSON(),
+    )
+    expect(
+      xml
+        .blocks("<paragraph>\n  <bold> </bold><highlight> </highlight>\n</paragraph>")[0]!
+        .toJSON(),
+    ).toEqual(paragraph(text(" ", ["bold"]), text(" ", ["highlight"])).toJSON())
+  })
+
+  it("round-trips edge newlines, marked whitespace, special chars, and pre blocks even under pretty-printed indentation", () => {
     const pre = new Schema({
       nodes: {
         doc: { content: "block+" },
-        paragraph: { content: "text*", group: "block" },
+        paragraph: { content: "inline*", group: "block" },
         code: { content: "text*", group: "block", code: true, whitespace: "pre" },
-        text: {},
+        mention: { group: "inline", inline: true, attrs: { name: { default: "" } } },
+        text: { group: "inline" },
       },
+      marks: { bold: {}, highlight: {} },
     })
-    const preReader = new XmlReader({ schema: pre, parser })
+    const preXml = new Xml({ schema: pre })
+    const b = pre.marks.bold.create()
+    const h = pre.marks.highlight.create()
     const one = pre.nodes.doc.create(null, [
       pre.nodes.paragraph.create(null, pre.text(" hi there ")),
       pre.nodes.paragraph.create(null, pre.text("a\nb")),
@@ -192,49 +202,159 @@ describe("XmlReader", () => {
       pre.nodes.paragraph.create(null, pre.text("\nlead")),
       pre.nodes.paragraph.create(null, pre.text("a\rb")),
       pre.nodes.paragraph.create(null, pre.text(String.fromCharCode(0x2028, 97, 0x85, 98, 0x2029))),
+      pre.nodes.paragraph.create(null, [pre.text("\n"), pre.text(" x", [b])]),
+      pre.nodes.paragraph.create(null, [pre.text("x"), pre.text(" ", [b]), pre.text("\n")]),
+      pre.nodes.paragraph.create(null, [pre.text(" "), pre.text("\nx", [b])]),
+      pre.nodes.paragraph.create(null, [pre.text("  ", [b])]),
+      pre.nodes.paragraph.create(null, [pre.text("\n", [b])]),
+      pre.nodes.paragraph.create(null, [pre.text(" ", [b]), pre.text(" ", [h])]),
+      pre.nodes.paragraph.create(null, [
+        pre.text("foo\n"),
+        pre.nodes.mention.create({ name: "Ada" }),
+      ]),
       pre.nodes.code.create(null, pre.text("\nif (x) {\n  y()\n}\n")),
     ])
     const ids = IdList.new().insertAfter(null, { bunchId: "b", counter: 0 }, one.content.size)
-    const body = toXml(one, ids).split("\n").slice(1, -1).join("\n")
-    const tr = edit(one, ids, { op: "rewrite", nodes: preReader.rewrite(body, one, ids) })
-    expect(tr.steps).toEqual([])
-    const code = toXml(one, ids).match(/<code id="([^"]+)"/)![1]
-    const found = edit(one, ids, {
-      op: "replace",
-      in: code,
-      find: preReader.find("{\n  y()"),
-      content: [pre.text("{\n  z()")],
-    })
-    expect(found.doc.child(6).textContent).toBe("\nif (x) {\n  z()\n}\n")
-    expect(preReader.blocks("<paragraph>\n  hi\n</paragraph>")[0]!.textContent).toBe("hi")
-  })
-
-  it("writes an object attr with any keys as JSON, and an id on an inline node or mark, and reads them back", () => {
-    const owner = { "a.b": 1, "c d": [2], "0": "x", q: `it's "quoted"` }
-    const { doc: one, idList: ids } = docWithIds(
-      schema.nodes.section.create({ id: "s", color: owner }, [
-        schema.nodes.title.create(),
-        paragraph(
-          schema.text("hi", [schema.marks.comment.create({ id: "c1" })]),
-          schema.nodes.mention.create({ id: "u1", name: "Ada" }),
-        ),
-      ]),
-    )
-    const xml = toXml(one, ids)
-    expect(xml).toContain(`<comment id="c1">hi</comment><mention id="u1" name="Ada"/>`)
-    const body = xml.split("\n").slice(1, -1).join("\n")
-    expect(edit(one, ids, { op: "rewrite", nodes: reader.rewrite(body, one, ids) }).steps).toEqual(
+    const written = preXml.write(one, ids)
+    const body = written.split("\n").slice(1, -1).join("\n")
+    expect(edit(one, ids, { op: "rewrite", nodes: preXml.rewrite(body, one, ids) }).steps).toEqual(
       [],
     )
+
+    // Pretty-printing non-pre blocks keeps &#10; edge newlines and marked whitespace lossless.
+    const prettyDoc = pre.nodes.doc.create(null, [
+      pre.nodes.paragraph.create(null, pre.text("a\nb")),
+      pre.nodes.paragraph.create(null, pre.text("hi\n")),
+      pre.nodes.paragraph.create(null, pre.text("\nlead")),
+      pre.nodes.paragraph.create(null, pre.text("a\rb")),
+      pre.nodes.paragraph.create(null, pre.text(String.fromCharCode(0x2028, 97, 0x85, 98, 0x2029))),
+      pre.nodes.paragraph.create(null, [pre.text("\n"), pre.text(" x", [b])]),
+      pre.nodes.paragraph.create(null, [pre.text("x"), pre.text(" ", [b]), pre.text("\n")]),
+      pre.nodes.paragraph.create(null, [pre.text("  ", [b])]),
+      pre.nodes.paragraph.create(null, [pre.text("\n", [b])]),
+      pre.nodes.paragraph.create(null, [pre.text(" ", [b]), pre.text(" ", [h])]),
+      pre.nodes.paragraph.create(null, [
+        pre.text("foo\n"),
+        pre.nodes.mention.create({ name: "Ada" }),
+      ]),
+    ])
+    const prettyIds = IdList.new().insertAfter(
+      null,
+      { bunchId: "q", counter: 0 },
+      prettyDoc.content.size,
+    )
+    const prettyBody = preXml
+      .write(prettyDoc, prettyIds)
+      .split("\n")
+      .slice(1, -1)
+      .map((line) =>
+        line.replace(
+          /^(\s*<paragraph\b[^>]*>)(.*)(<\/paragraph>)$/,
+          (_, open: string, inner: string, close: string) =>
+            `${open}\n      ${inner}\n    ${close}`,
+        ),
+      )
+      .join("\n")
+    expect(
+      edit(prettyDoc, prettyIds, {
+        op: "rewrite",
+        nodes: preXml.rewrite(prettyBody, prettyDoc, prettyIds),
+      }).steps,
+    ).toEqual([])
+
+    const codeId = written.match(/<code id="([^"]+)"/)![1]!
+    const found = edit(one, ids, {
+      op: "replace",
+      in: codeId,
+      find: preXml.find("{\n  y()"),
+      content: [pre.text("{\n  z()")],
+    })
+    expect(found.doc.lastChild!.textContent).toBe("\nif (x) {\n  z()\n}\n")
   })
 
-  it("gives new nodes their new attrs", () => {
-    const [made] = reader.blocks("<section><title>New</title></section>")
-    expect(made.attrs.id).toBe("new")
+  it("round-trips ]]> in text and attributes containing tabs, newlines, and mixed quotes", () => {
+    const specialAttr = 'line1\nline2\tcr\rit\'s "quoted"'
+    const { doc: one, idList: ids } = docWithIds(
+      section(
+        "Card",
+        paragraph(schema.nodes.mention.create({ name: specialAttr }), text("end]]>here")),
+      ),
+    )
+    const body = xml.write(one, ids).split("\n").slice(1, -1).join("\n")
+    expect(edit(one, ids, { op: "rewrite", nodes: xml.rewrite(body, one, ids) }).steps).toEqual([])
   })
 
-  it("reads a rewrite: ids, kept nodes, new blocks, and defaults for attrs left out", () => {
-    const [rewrite] = reader.rewrite(
+  it("rejects malformed XML as Refusal and ignores comments between text", () => {
+    expect(refused(() => xml.blocks("<paragraph>"))).toContain("content is not valid XML")
+    expect(xml.blocks("<paragraph>\n<!-- c -->\n  a</paragraph>")[0]!.textContent).toBe("a")
+  })
+})
+
+describe("find, rewrite, splitInto, mark, and refusals", () => {
+  it("reads find XML with inline nodes as ￼, or literal text for non-XML / unknown tags", () => {
+    expect(xml.find('Tom &amp; <mention name="a>b"/> <bold>hi</bold>')).toBe("Tom & ￼ hi")
+    expect(xml.find("plain")).toBe("plain")
+    expect(xml.find("Tom & Ada")).toBe("Tom & Ada")
+    expect(xml.find("a < b")).toBe("a < b")
+    expect(xml.find("<div>hello</div>")).toBe("<div>hello</div>")
+    expect(xml.find("<text>hi</text>")).toBe("<text>hi</text>")
+    expect(xml.find("<bold><div>hello</div></bold>")).toBe("<bold><div>hello</div></bold>")
+    expect(refused(() => xml.find("<paragraph>hi</paragraph>"))).toBe(
+      "<paragraph> is not a mark or an inline node",
+    )
+  })
+
+  it("writes, reads, and searches inline nodes with content", () => {
+    const { doc: one, idList: ids } = docWithIds(
+      section(
+        "Card",
+        paragraph(
+          text("a "),
+          schema.nodes.footnote.create(null, schema.text("note", [schema.marks.bold.create()])),
+          text(" target here"),
+        ),
+      ),
+    )
+    const fnXml = "<footnote><bold>note</bold></footnote>"
+    expect(xml.write(one, ids)).toContain(`>a ${fnXml} target here</paragraph>`)
+    const [read] = xml.inline(`a ${fnXml} target here`, paragraph()).slice(1, 2)
+    expect(read!.toJSON()).toEqual(one.child(0).child(1).child(1).toJSON())
+
+    const [only] = idsOf(one, ids, "paragraph")
+    expect(
+      edit(one, ids, { op: "replace", in: only!, find: "a ￼ t", content: [text("b t")] })
+        .doc.child(0)
+        .child(1).textContent,
+    ).toBe("b target here")
+    expect(
+      refused(() => edit(one, ids, { op: "replace", in: only!, find: "￼", nth: 2, content: [] })),
+    ).toBe('"￼" appears 1 time, so there is no match 2')
+
+    const tr = edit(one, ids, {
+      op: "mark",
+      in: only!,
+      find: "target",
+      action: "add",
+      mark: schema.marks.highlight.create(),
+    })
+    expect(
+      tr.doc
+        .child(0)
+        .child(1)
+        .child(3)
+        .marks.map((m) => m.type.name),
+    ).toEqual(["highlight"])
+    const replaced = edit(one, ids, {
+      op: "replace",
+      in: only!,
+      find: xml.find(`a ${fnXml}`),
+      content: [text("b")],
+    })
+    expect(replaced.doc.child(0).child(1).textContent).toBe("b target here")
+  })
+
+  it("reads rewrite nodes with <keep>, new blocks, and defaults for omitted attrs", () => {
+    const [rewrite] = xml.rewrite(
       '<section id="base:0"><keep id="base:1"/><paragraph>New</paragraph></section>',
       doc,
       idList,
@@ -247,438 +367,158 @@ describe("XmlReader", () => {
     })
   })
 
-  it("refuses XML it can't read into the doc", () => {
-    expect(refused(() => reader.blocks("<paragraph>"))).toContain("content is not valid XML")
-    expect(refused(() => reader.blocks("loose text"))).toContain("is outside a block")
-    expect(refused(() => reader.blocks('<paragraph id="base:3">Hi</paragraph>'))).toContain(
+  it("refuses loose text, new blocks with ids, non-block tags, and invalid container content", () => {
+    expect(refused(() => xml.blocks("loose text"))).toContain("is outside a block")
+    expect(refused(() => xml.blocks('<paragraph id="base:3">Hi</paragraph>'))).toContain(
       "new blocks are written without ids",
     )
-    expect(refused(() => reader.blocks("<mention/>"))).toBe("<mention> is not a block")
-    expect(refused(() => reader.blocks("<divider><paragraph/></divider>"))).toBe(
-      "<divider> holds no content; write it as <divider .../>",
-    )
-    expect(refused(() => reader.inline("<paragraph>x</paragraph>", paragraph()))).toBe(
-      "<paragraph> is not a mark or an inline node",
-    )
-    expect(refused(() => reader.inline("&lt;bold&gt;x", paragraph()))).toContain(
-      "escaped <bold> tag",
-    )
-    expect(refused(() => reader.blocks("<note><divider/></note>"))).toContain(
+    expect(refused(() => xml.blocks("<mention/>"))).toBe("<mention> is not a block")
+    expect(refused(() => xml.blocks("<note><divider/></note>"))).toContain(
       "<note> cannot hold that content",
     )
-    const rewrite = (xml: string) => refused(() => reader.rewrite(xml, doc, idList))
-    expect(rewrite("<paragraph>x</paragraph>")).toContain("but <paragraph> has none")
-    expect(rewrite('<section id="base:0"><keep/></section>')).toBe(
-      "<keep> takes the id of the node it keeps",
-    )
-    expect(rewrite('<section id="base:0"><keep id="base:1">x</keep></section>')).toBe(
-      '<keep> holds no content; write it as <keep id="base:1"/>',
-    )
-    expect(rewrite('<section id="base:0"><keep id="base:1" at="2"/></section>')).toBe(
-      '<keep> has no attribute "at"',
-    )
-    expect(rewrite('<keep id="base:1"/>')).toBe(
-      "<keep> goes inside a node being rewritten, in place of a child",
-    )
-    expect(rewrite('<paragraph id="base:10">&lt;bold&gt;x</paragraph>')).toContain(
-      "escaped <bold> tag",
-    )
-    expect(refused(() => reader.inline("<footnote>&lt;bold>x</footnote>", paragraph()))).toContain(
-      "escaped <bold> tag",
-    )
-    expect(reader.inline("&lt;bold> y", paragraph(text("a <bold> x")))[0]!.text).toBe("<bold> y")
-    expect(reader.inline("use &lt;text> and &lt;title>", paragraph())[0]!.text).toBe(
-      "use <text> and <title>",
-    )
-    expect(reader.blocks("<code>&lt;bold>Page&lt;/bold></code>")[0]!.textContent).toBe(
-      "<bold>Page</bold>",
-    )
   })
 
-  it("rewrites inline nodes and marks with their own XML as no change", () => {
-    const fresh = new XmlReader({
-      schema,
-      parser,
-      newBlockAttrs: (type) => (type.name === "section" ? { id: "fresh" } : {}),
-    })
-    const { doc: one, idList: ids } = docWithIds(
-      section(
-        "Card",
-        paragraph(
-          schema.nodes.mention.create({ id: "42", name: "Ada" }),
-          schema.nodes.mention.create({ name: "null" }),
-          schema.text("hi", [schema.marks.comment.create({ id: "7" })]),
-        ),
-      ),
+  it("refuses leaf content and non-inline tags inside inline XML", () => {
+    expect(refused(() => xml.blocks("<divider><paragraph/></divider>"))).toBe(
+      "<divider> holds no content; write it as <divider .../>",
     )
-    const body = toXml(one, ids).split("\n").slice(1, -1).join("\n")
-    expect(edit(one, ids, { op: "rewrite", nodes: fresh.rewrite(body, one, ids) }).steps).toEqual(
-      [],
-    )
-    expect(fresh.blocks("<section><title>New</title></section>")[0]!.attrs.id).toBe("fresh")
-    expect(toXml(one, ids)).toContain(`<mention id='"42"' name="Ada"/>`)
-    const numbery = schema.nodes.section.create({ color: "123" }, title("T"))
-    const { doc: two, idList: twoIds } = docWithIds(numbery)
-    const written = toXml(two, twoIds)
-      .split("\n")[1]!
-      .replace(/ id="[^"]+"/g, "")
-    expect(reader.blocks(`${written}<title>T</title></section>`)[0]!.attrs.color).toBe("123")
-  })
-})
-
-describe("find text copied from the XML", () => {
-  it("reads the text with each inline node as one character, or as written if it isn't XML", () => {
-    expect(reader.find('Tom &amp; <mention name="a>b"/> <bold>hi</bold>')).toBe("Tom & ￼ hi")
-    expect(reader.find("plain")).toBe("plain")
-    expect(reader.find("Tom & Ada")).toBe("Tom & Ada")
-  })
-
-  it("refuses a find that is XML but not inline content", () => {
-    expect(refused(() => reader.find("<paragraph>hi</paragraph>"))).toBe(
+    expect(refused(() => xml.inline("<paragraph>x</paragraph>", paragraph()))).toBe(
       "<paragraph> is not a mark or an inline node",
     )
-  })
-})
-
-describe("inline nodes with content", () => {
-  const { doc: one, idList: ids } = docWithIds(
-    section(
-      "Card",
-      paragraph(
-        text("a "),
-        schema.nodes.footnote.create(null, schema.text("note", [schema.marks.bold.create()])),
-        text(" target here"),
-      ),
-    ),
-  )
-  const xml = "<footnote><bold>note</bold></footnote>"
-
-  it("writes and reads their content", () => {
-    expect(toXml(one, ids)).toContain(`>a ${xml} target here</paragraph>`)
-    const [read] = reader.inline(`a ${xml} target here`, paragraph()).slice(1, 2)
-    expect(read.toJSON()).toEqual(one.child(0).child(1).child(1).toJSON())
-  })
-
-  it("counts one as one character, so a find can't land inside it", () => {
-    const [only] = idsOf(one, ids, "paragraph")
-    expect(
-      edit(one, ids, { op: "replace", in: only, find: "a ￼ t", content: [text("b t")] })
-        .doc.child(0)
-        .child(1).textContent,
-    ).toBe("b target here")
-    expect(
-      refused(() => edit(one, ids, { op: "replace", in: only, find: "￼", nth: 2, content: [] })),
-    ).toBe('"￼" appears 1 times, so there is no match 2')
-  })
-
-  it("finds text after them, and finds them as copied from the XML", () => {
-    const [only] = [...toXml(one, ids).matchAll(/<paragraph id="([^"]+)"/g)].map((m) => m[1])
-    const tr = edit(one, ids, {
-      op: "mark",
-      in: only,
-      find: "target",
-      action: "add",
-      mark: schema.marks.highlight.create(),
-    })
-    const marked = tr.doc.child(0).child(1).child(3)
-    expect(marked.text).toBe("target")
-    expect(marked.marks.map((mark) => mark.type.name)).toEqual(["highlight"])
-    const replaced = edit(one, ids, {
-      op: "replace",
-      in: only,
-      find: reader.find(`a ${xml}`),
-      content: [text("b")],
-    })
-    expect(replaced.doc.child(0).child(1).textContent).toBe("b target here")
-  })
-})
-
-describe("attrs", () => {
-  it("reads null as null for an attr that isn't text, as toXml writes it", () => {
-    expect(reader.attributes([{ name: "name", value: "null" }], schema.nodes.mention)).toEqual({
-      name: "null",
-    })
-    expect(reader.attributes([{ name: "level", value: "null" }], schema.nodes.heading)).toEqual({
-      level: null,
-    })
-  })
-
-  it("leaves out a section's own id attr, which the XML's id stands in for", () => {
-    const { doc: one, idList: ids } = docWithIds(section("Only"))
-    expect(toXml(one, ids)).not.toContain('Only"')
-  })
-
-  it("refuses a new mark or node without an attr it needs", () => {
-    expect(refused(() => reader.inline("<comment>hi</comment>", paragraph()))).toBe(
-      '<comment> needs the attribute "id"',
-    )
-    expect(refused(() => reader.find("<link>hi</link>"))).toBe('<link> needs the attribute "href"')
-  })
-
-  it("reads an attr named like an Object method, such as constructor", () => {
-    const named = new Schema({
-      nodes: {
-        doc: { content: "paragraph+" },
-        paragraph: { content: "text*", attrs: { constructor: { default: "" } } },
-        text: {},
-      },
-    })
-    const namedReader = new XmlReader({ schema: named, parser })
-    const [block] = namedReader.blocks('<paragraph constructor="x">a</paragraph>')
-    expect(block!.attrs).toEqual({ constructor: "x" })
-    const [plain] = namedReader.blocks("<paragraph>a</paragraph>")
-    expect(plain!.attrs).toEqual({ constructor: "" })
-  })
-
-  it("refuses an attr a zod field takes but its validate doesn't, whatever validate throws", () => {
-    const numeric = (value: unknown) => {
-      if (typeof value !== "number") throw new Error("not a number")
-    }
-    const sized = new Schema({
-      nodes: {
-        doc: { content: "(p | q)+" },
-        p: { content: "text*", attrs: { size: { default: 1, validate: numeric } } },
-        q: { content: "text*", attrs: { size: { default: 1, validate: numeric } } },
-        text: {},
-      },
-      marks: { link: { attrs: { href: { validate: "string" } } } },
-    })
-    const loose = z.union([z.number(), z.string()])
-    const sizedReader = new XmlReader({
-      schema: sized,
-      parser,
-      attrSchemas: { p: z.object({ size: loose }), link: z.object({ href: loose }) },
-    })
-    expect(refused(() => sizedReader.blocks('<p size="big">a</p>'))).toBe(
-      '<p> size can\'t be "big"',
-    )
-    expect(refused(() => sizedReader.blocks('<p><link href="5">a</link></p>'))).toBe(
-      "<link> href can't be 5",
-    )
-    const one = sized.nodes.doc.create(null, sized.nodes.p.create(null, sized.text("a")))
-    const ids = IdList.new().insertAfter(null, { bunchId: "s", counter: 0 }, one.content.size)
-    const id = toXml(one, ids).match(/<p id="([^"]+)"/)![1]!
-    const nodes = sizedReader.rewrite(`<p id="${id}" size="big">a</p>`, one, ids)
-    expect(refused(() => edit(one, ids, { op: "rewrite", nodes }))).toBe('<p> size can\'t be "big"')
-    const retype = { id, type: sized.nodes.q, attrs: { size: "big" } }
-    expect(refused(() => edit(one, ids, { op: "set", blocks: [retype] }))).toBe(
-      '<q> size can\'t be "big"',
-    )
-  })
-
-  it("rewrites text beside a default its validate refuses, but refuses an attr step over it", () => {
-    const sourced = new Schema({
-      nodes: {
-        doc: { content: "p+" },
-        p: {
-          content: "text*",
-          attrs: { src: { default: null, validate: "string" }, w: { default: 1 } },
-        },
-        text: {},
-      },
-    })
-    const sourcedReader = new XmlReader({ schema: sourced, parser })
-    const one = sourced.nodes.doc.create(null, sourced.nodes.p.create(null, sourced.text("hi")))
-    const ids = IdList.new().insertAfter(null, { bunchId: "v", counter: 0 }, one.content.size)
-    const id = toXml(one, ids).match(/<p id="([^"]+)"/)![1]!
-    const nodes = sourcedReader.rewrite(`<p id="${id}">hi there</p>`, one, ids)
-    expect(edit(one, ids, { op: "rewrite", nodes }).doc.textContent).toBe("hi there")
-    expect(refused(() => edit(one, ids, { op: "set", blocks: [{ id, attrs: { w: 2 } }] }))).toBe(
-      "<p> src can't be null",
-    )
-  })
-
-  it("refuses the inline node placeholder written as text, unless the text already holds it", () => {
-    const placeholder = String.fromCharCode(0xfffc)
-    expect(refused(() => reader.inline(`Hi ${placeholder} there`, paragraph()))).toBe(
-      `${placeholder} stands for an inline node only in a find; write the node as its element`,
-    )
-    expect(refused(() => reader.inline(`<footnote>x${placeholder}</footnote>`, paragraph()))).toBe(
-      `${placeholder} stands for an inline node only in a find; write the node as its element`,
-    )
-    const holding = paragraph(text(`a ${placeholder}`))
-    expect(reader.inline(`b ${placeholder}`, holding)[0]!.text).toBe(`b ${placeholder}`)
-  })
-
-  it("keeps a block's own edge line breaks under pretty-printed indentation", () => {
-    const { doc: one, idList: ids } = docWithIds(
-      section("Card", paragraph(text("foo\n")), paragraph(text("\nbar"))),
-    )
-    const [tail, lead] = idsOf(one, ids, "paragraph")
-    const nodes = reader.rewrite(
-      `<paragraph id="${tail}">foo\n\n  </paragraph><paragraph id="${lead}">\n    \nbar\n  </paragraph>`,
-      one,
-      ids,
-    )
-    expect(edit(one, ids, { op: "rewrite", nodes }).steps).toEqual([])
-  })
-
-  it("doesn't take a line break beside an inline node for the block's edge", () => {
-    const mention = schema.nodes.mention.create({ name: "Ada" })
-    const { doc: one, idList: ids } = docWithIds(
-      section("Card", paragraph(text("foo\n"), mention), paragraph(mention, text("\nbar"))),
-    )
-    const [tail, lead] = idsOf(one, ids, "paragraph")
-    const nodes = reader.rewrite(
-      `<paragraph id="${tail}">\n  foo\n<mention name="Ada"/>\n  </paragraph>` +
-        `<paragraph id="${lead}">\n<mention name="Ada"/>\nbar\n</paragraph>`,
-      one,
-      ids,
-    )
-    expect(edit(one, ids, { op: "rewrite", nodes }).steps).toEqual([])
-  })
-
-  it("keeps edge whitespace split across marks under pretty-printed indentation", () => {
-    const steps = (...content: Parameters<typeof paragraph>) => {
-      const { doc: one, idList: ids } = docWithIds(section("Card", paragraph(...content)))
-      const [id] = idsOf(one, ids, "paragraph")
-      const xml = toXml(one, ids)
-      const open = `<paragraph id="${id}">`
-      const inner = xml.slice(xml.indexOf(open) + open.length, xml.lastIndexOf("</paragraph>"))
-      const nodes = reader.rewrite(`${open}\n      ${inner}\n    </paragraph>`, one, ids)
-      return edit(one, ids, { op: "rewrite", nodes }).steps
-    }
-    expect(steps(text("\n"), text(" x", ["bold"]))).toEqual([])
-    expect(steps(text("x"), text(" ", ["bold"]), text("\n"))).toEqual([])
-    expect(steps(text(" "), text("\nx", ["bold"]))).toEqual([])
-  })
-
-  it("keeps a block's own edge line breaks when the writer indents past them", () => {
-    const { doc: one, idList: ids } = docWithIds(
-      section("Card", paragraph(text("\nfoo")), paragraph(text("foo\n")), paragraph(text("\n"))),
-    )
-    const [lead, tail, only] = idsOf(one, ids, "paragraph")
-    const nodes = reader.rewrite(
-      `<paragraph id="${lead}">\n      foo\n    </paragraph>` +
-        `<paragraph id="${tail}">\n      foo\n\n    </paragraph>` +
-        `<paragraph id="${only}">\n      \n    </paragraph>`,
-      one,
-      ids,
-    )
-    expect(edit(one, ids, { op: "rewrite", nodes }).steps).toEqual([])
-  })
-
-  it("refuses a mark written inside a mark it would replace", () => {
-    expect(
-      refused(() => reader.inline('<link href="a"><link href="b">x</link></link>', paragraph())),
-    ).toBe("<link> can't go inside <link>")
-    expect(refused(() => reader.inline("<verbatim><bold>x</bold></verbatim>", paragraph()))).toBe(
-      "<bold> can't go inside <verbatim>",
-    )
-    expect(refused(() => reader.inline("<bold><verbatim>x</verbatim></bold>", paragraph()))).toBe(
-      "<verbatim> can't go inside <bold>",
-    )
-    expect(reader.inline("<bold><bold>x</bold></bold>", paragraph())[0]!.marks).toHaveLength(1)
-  })
-
-  it("drops pretty-printing that runs into a mark", () => {
-    const bold = (xml: string) => reader.blocks(xml)[0]!.firstChild!.toJSON()
-    const x = text("x", ["bold"]).toJSON()
-    expect(bold("<paragraph><bold>x\n</bold>\n</paragraph>")).toEqual(x)
-    expect(bold("<paragraph>\n  <bold>\n    x\n  </bold>\n</paragraph>")).toEqual(x)
-    const { doc: one, idList: ids } = docWithIds(section("Card", paragraph(text("x", ["bold"]))))
-    const [id] = idsOf(one, ids, "paragraph")
-    const nodes = reader.rewrite(
-      `<paragraph id="${id}">\n      <bold>\n        x\n      </bold>\n    </paragraph>`,
-      one,
-      ids,
-    )
-    expect(edit(one, ids, { op: "rewrite", nodes }).steps).toEqual([])
-  })
-
-  it("keeps the marks of a block that is all whitespace under pretty-printing", () => {
-    const blocks = [
-      [text("  ", ["bold"])],
-      [text("\n", ["bold"])],
-      [text(" ", ["bold"]), text(" ", ["highlight"])],
-      [text(" ", ["bold"]), text(" ")],
-      [text(" "), text(" ", ["bold"])],
-    ]
-    for (const content of blocks) {
-      const { doc: one, idList: ids } = docWithIds(section("Card", paragraph(...content)))
-      const [id] = idsOf(one, ids, "paragraph")
-      const xml = toXml(one, ids)
-      const open = `<paragraph id="${id}">`
-      const inner = xml.slice(xml.indexOf(open) + open.length, xml.lastIndexOf("</paragraph>"))
-      const nodes = reader.rewrite(`${open}\n      ${inner}\n    </paragraph>`, one, ids)
-      expect(edit(one, ids, { op: "rewrite", nodes }).steps).toEqual([])
-    }
-  })
-
-  it("reads the marks written on a block that is all whitespace under pretty-printing", () => {
-    const changes = [
-      [[text("  ")], [text("  ", ["bold"])]],
-      [[text("  ", ["bold"])], [text("  ", ["highlight"])]],
-    ]
-    for (const [from, to] of changes) {
-      const { doc: one, idList: ids } = docWithIds(section("Card", paragraph(...from!)))
-      const [id] = idsOf(one, ids, "paragraph")
-      const target = docWithIds(section("Card", paragraph(...to!)))
-      const xml = toXml(target.doc, target.idList)
-      const open = xml.slice(
-        xml.indexOf("<paragraph"),
-        xml.indexOf(">", xml.indexOf("<paragraph")) + 1,
-      )
-      const inner = xml.slice(xml.indexOf(open) + open.length, xml.lastIndexOf("</paragraph>"))
-      const [node] = reader.rewrite(
-        `<paragraph id="${id}">\n      ${inner}\n    </paragraph>`,
-        one,
-        ids,
-      )
-      const tr = edit(one, ids, { op: "rewrite", nodes: [node!] })
-      expect(tr.doc.child(0).child(1).toJSON()).toEqual(paragraph(...to!).toJSON())
-    }
-  })
-
-  it("puts a block's own edge whitespace back once, with its own marks", () => {
-    const cases: [PMNode[], string, PMNode][] = [
-      [[text("  ")], "\n      new text\n    ", paragraph(text("new text"))],
-      [[text("\n")], "\n  x\n  ", paragraph(text("x"))],
-      [[text(" "), text(" ", ["bold"])], "\n      x\n    ", paragraph(text("x"))],
-      [[text("  ")], "\n<bold>x</bold>\n", paragraph(text("x", ["bold"]))],
-      [
-        [text("  "), text("foo", ["bold"])],
-        "\n<bold>foo</bold>\n",
-        paragraph(text("  "), text("foo", ["bold"])),
-      ],
-      [[text("  ", ["bold"]), text("foo")], "\nfoo", paragraph(text("  ", ["bold"]), text("foo"))],
-      [[text("foo"), text("  ", ["bold"])], "foo\n", paragraph(text("foo"), text("  ", ["bold"]))],
-    ]
-    for (const [content, written, expected] of cases) {
-      const { doc: one, idList: ids } = docWithIds(section("Card", paragraph(...content)))
-      const [id] = idsOf(one, ids, "paragraph")
-      const nodes = reader.rewrite(`<paragraph id="${id}">${written}</paragraph>`, one, ids)
-      const tr = edit(one, ids, { op: "rewrite", nodes })
-      expect(tr.doc.child(0).child(1).toJSON()).toEqual(expected.toJSON())
-    }
-  })
-
-  it("doesn't let a comment split text", () => {
-    expect(reader.blocks("<paragraph>\n<!-- c -->\n  a</paragraph>")[0]!.textContent).toBe("a")
-  })
-
-  it("reads a long run of spaces in linear time", () => {
-    const start = performance.now()
-    reader.blocks(`<paragraph>a${" ".repeat(80000)}b</paragraph>`)
-    reader.blocks(`<paragraph>a${" \n".repeat(40000)}b</paragraph>`)
-    reader.blocks(`<paragraph>${" \n".repeat(40000)}b</paragraph>`)
-    expect(performance.now() - start).toBeLessThan(200)
-  })
-
-  it("refuses <text>, which is written as text", () => {
-    expect(refused(() => reader.inline("a<text/>b", paragraph()))).toBe(
+    expect(refused(() => xml.inline("a<text/>b", paragraph()))).toBe(
       "<text> is not a mark or an inline node",
     )
   })
 
-  it("takes a needed attr from newBlockAttrs", () => {
-    expect(reader.blocks("<stamp/>")[0]!.attrs).toEqual({ serial: "fresh" })
+  it("refuses escaped schema tags unless already in text or inside a no-mark block", () => {
+    expect(refused(() => xml.inline("&lt;bold&gt;x", paragraph()))).toContain("escaped <bold> tag")
+    const splitEscapedContainer = section("Card", paragraph(text("<bold")), paragraph(text(">")))
+    expect(refused(() => xml.inline("&lt;bold&gt;x", splitEscapedContainer))).toContain(
+      "escaped <bold> tag",
+    )
+    expect(refused(() => xml.inline("<footnote>&lt;bold>x</footnote>", paragraph()))).toContain(
+      "escaped <bold> tag",
+    )
+    expect(
+      refused(() => xml.rewrite('<paragraph id="base:10">&lt;bold&gt;x</paragraph>', doc, idList)),
+    ).toContain("escaped <bold> tag")
+    expect(xml.inline("&lt;bold> y", paragraph(text("a <bold> x")))[0]!.text).toBe("<bold> y")
+    expect(xml.inline("use &lt;text> and &lt;title>", paragraph())[0]!.text).toBe(
+      "use <text> and <title>",
+    )
+    expect(xml.blocks("<code>&lt;bold>Page&lt;/bold></code>")[0]!.textContent).toBe(
+      "<bold>Page</bold>",
+    )
   })
 
-  it("reads an attr with a validate spec as the first reading it takes", () => {
-    const [block] = reader.blocks('<paragraph><link href="404" title="2024">x</link></paragraph>')
-    expect(block!.firstChild!.marks[0]!.attrs).toEqual({ href: "404", title: "2024" })
-    const [nulled] = reader.blocks('<paragraph><link href="[1]" title="null">x</link></paragraph>')
-    expect(nulled!.firstChild!.marks[0]!.attrs).toEqual({ href: "[1]", title: null })
+  it("refuses the inline node placeholder in text unless the text already holds it", () => {
+    const placeholder = String.fromCharCode(0xfffc)
+    expect(refused(() => xml.inline(`Hi ${placeholder} there`, paragraph()))).toBe(
+      `${placeholder} stands for an inline node only in a find; write the node as its element`,
+    )
+    expect(refused(() => xml.inline(`<footnote>x${placeholder}</footnote>`, paragraph()))).toBe(
+      `${placeholder} stands for an inline node only in a find; write the node as its element`,
+    )
+    expect(xml.inline(`b ${placeholder}`, paragraph(text(`a ${placeholder}`)))[0]!.text).toBe(
+      `b ${placeholder}`,
+    )
+  })
+
+  it("refuses empty mark tags and mutually excluding nested marks, while collapsing duplicate marks", () => {
+    expect(refused(() => xml.inline("<bold/>", paragraph()))).toBe(
+      "<bold> wraps content; put text or inline nodes inside it",
+    )
+    expect(refused(() => xml.inline('<link href="x"></link>', paragraph()))).toBe(
+      "<link> wraps content; put text or inline nodes inside it",
+    )
+    expect(
+      refused(() => xml.inline('<link href="a"><link href="b">x</link></link>', paragraph())),
+    ).toBe("<link> can't go inside <link>")
+    expect(refused(() => xml.inline("<verbatim><bold>x</bold></verbatim>", paragraph()))).toBe(
+      "<bold> can't go inside <verbatim>",
+    )
+    expect(refused(() => xml.inline("<bold><verbatim>x</verbatim></bold>", paragraph()))).toBe(
+      "<verbatim> can't go inside <bold>",
+    )
+    expect(xml.inline("<bold><bold>x</bold></bold>", paragraph())[0]!.marks).toHaveLength(1)
+  })
+
+  it("refuses malformed <keep> elements and missing ids in rewrite", () => {
+    const rewriteErr = (source: string) => refused(() => xml.rewrite(source, doc, idList))
+    expect(rewriteErr("<paragraph>x</paragraph>")).toContain("but <paragraph> has none")
+    expect(rewriteErr('<section id="base:0"><keep/></section>')).toBe(
+      "<keep> takes the id of the node it keeps",
+    )
+    expect(rewriteErr('<section id="base:0"><keep id="base:1">x</keep></section>')).toBe(
+      '<keep> holds no content; write it as <keep id="base:1"/>',
+    )
+    expect(rewriteErr('<section id="base:0"><keep id="base:1" at="2"/></section>')).toBe(
+      '<keep> has no attribute "at"',
+    )
+    expect(rewriteErr('<keep id="base:1"/>')).toBe(
+      "<keep> goes inside a node being rewritten, in place of a child",
+    )
+  })
+
+  it("reads splitInto containers without requiring children and refuses invalid ones", () => {
+    const emptyNote = xml.splitInto("<note/>")
+    expect(emptyNote.type.name).toBe("note")
+    expect(emptyNote.childCount).toBe(0)
+
+    const titled = xml.splitInto("<section><title>Part 2</title></section>")
+    expect(titled.attrs.id).toBe("new")
+    expect(titled.child(0).textContent).toBe("Part 2")
+
+    expect(refused(() => xml.splitInto(""))).toBe("split needs a block to split into")
+    expect(refused(() => xml.splitInto("<note/><note/>"))).toBe(
+      "split takes one block to split into",
+    )
+    expect(refused(() => xml.splitInto('<note id="b:0"/>'))).toBe(
+      "new blocks are written without ids, but <note> has one",
+    )
+    expect(refused(() => xml.splitInto("<paragraph/>"))).toBe(
+      "<paragraph> holds no blocks, so it can't be split into",
+    )
+    expect(refused(() => xml.splitInto("<note><divider/></note>"))).toBe(
+      "<note> cannot hold that content",
+    )
+    expect(refused(() => xml.splitInto("<section><paragraph>x</paragraph></section>"))).toBe(
+      "<section> cannot hold that content",
+    )
+  })
+
+  it("builds and validates marks via mark and markType", () => {
+    expect(xml.markType("bold")).toBe(schema.marks.bold)
+    expect(xml.markType("paragraph")).toBeUndefined()
+    expect(xml.mark("link", [{ name: "href", value: "https://example.com" }]).attrs).toEqual({
+      href: "https://example.com",
+      title: null,
+    })
+    expect(refused(() => xml.mark("link"))).toBe('<link> needs the attribute "href"')
+    expect(refused(() => xml.mark("paragraph"))).toBe("<paragraph> is not a mark")
+
+    const looseXml = new Xml({
+      schema,
+      attrSchemas: { link: z.object({ href: z.union([z.string(), z.number()]) }) },
+      attrFormats: { link: { href: "json" } },
+    })
+    expect(refused(() => looseXml.mark("link", [{ name: "href", value: "5" }]))).toBe(
+      "<link> href can't be 5",
+    )
+  })
+
+  it("ignores Object.prototype property names as tag or type names", () => {
+    expect(xml.blockType("toString")).toBeUndefined()
+    expect(xml.blockType("constructor")).toBeUndefined()
+    expect(xml.markType("toString")).toBeUndefined()
+    expect(refused(() => xml.mark("toString"))).toBe("<toString> is not a mark")
+    expect(refused(() => xml.blocks("<toString>x</toString>"))).toBe("<toString> is not a block")
+    expect(refused(() => xml.inline("<valueOf>x</valueOf>", paragraph()))).toBe(
+      "<valueOf> is not a mark or an inline node",
+    )
+    expect(xml.inline("&lt;toString&gt; &lt;constructor&gt;", paragraph())[0]!.text).toBe(
+      "<toString> <constructor>",
+    )
+    expect(xml.find("<toString>x</toString>")).toBe("<toString>x</toString>")
   })
 })

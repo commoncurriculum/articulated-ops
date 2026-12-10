@@ -1,11 +1,12 @@
 # articulated-ops
 
 Edit a [ProseMirror](https://prosemirror.net) document by block id, where ids come from an
-[articulated](https://github.com/mweidner037/articulated) `IdList`. An op names blocks by the id
-of the position where they open, so an id read earlier still means the same block after other
-edits. Each op becomes the ProseMirror steps that make it, or throws a `Refusal` whose message
-says how to fix it. Refusals are written for an LLM that reads the document as XML (below), so
-they name blocks by id and nodes as `<tags>`.
+[articulated](https://github.com/mweidner037/articulated) `IdList` aligned with `doc`
+(`idList.length === doc.content.size`, one `ElementId` per ProseMirror position). An op names
+blocks by the id of the position where they open, so an id read earlier still means the same block
+after other edits. Each op becomes the ProseMirror steps that make it (zero steps when the target
+already matches), or throws a `Refusal` whose message says how to fix it. Refusals are written for an
+LLM that reads the document as XML (below), so they name blocks by id and nodes as `<tags>`.
 
 ```ts
 import { edit, Refusal } from "articulated-ops"
@@ -18,38 +19,46 @@ try {
 }
 ```
 
-The package ships TypeScript source, so the app's bundler compiles it. ProseMirror and
-articulated are peer dependencies: the app's own copies are used, so nodes and steps stay one
-type. `XmlReader` can check attrs with zod objects, or anything with a `shape` of `safeParse`
-fields, without depending on zod.
+The package ships TypeScript source with zero runtime dependencies, so the app's bundler compiles
+it. ProseMirror and articulated are peer dependencies: the app's own copies are used, so nodes and
+steps stay one type. `Xml` can check attrs with zod objects, or anything with a `shape` of
+`safeParse` fields, without depending on zod.
 
 Ops: `replace`, `mark`, `set`, `insert`, `delete`, `split`, `join`, `rewrite`. Their shapes are
 the `Op` type in `src/edit.ts`. Retyping a block with `set` replaces its opening, so the block
-gets a new id.
+gets a new id. `join` merges two adjacent text blocks (with optional `separator`) or two adjacent
+containers. `rewrite` diffs inline words and marks in place, and keeps unchanged children written as
+`<keep id="..."/>`.
 
 ## XML
 
-`articulated-ops/xml` writes a document as XML, which costs an LLM far fewer tokens than
-ProseMirror JSON, and reads the nodes an op takes back from XML. The XML is the JSON one for one:
-each element is a node named by its type, each block carries its id, attrs left at their default
-are left out, and an attr that isn't text, or is text that would read as JSON, is written as its
-JSON (`owner='{"id":"o1"}'`, `code='"42"'`), so each attr reads back as itself. Reading back,
-an attr takes the first of its JSON and its text that its zod schema or ProseMirror `validate`
-accepts, else the one with its current value's type, or for a new node or mark its default's, so
-give such an attr a `validate` if its values aren't always its default's type. Text
-in a block that isn't `whitespace: "pre"` may be pretty-printed: line breaks at its ends are
-dropped when read, unless the block already has them there.
+`articulated-ops/xml` provides `Xml` (plus standalone `toXml` and `blockToXml`) to serialize a
+document or block as XML and read back blocks, inline content, rewrites, `split` targets
+(`splitInto`), marks, and finds using a built-in strict XML 1.0 fragment parser (no `DOMParser` or
+external XML parser required).
+
+Each element is named by its node type, each block carries its `ElementId` as `id` (so a block
+schema's own `id` attr is omitted from XML and given for new blocks via `newBlockAttrs`), and
+attrs left at their default are omitted. Every attr uses one wire format (`"text"` verbatim or
+`"json"` via `JSON.stringify`/`JSON.parse`), inferred from its ProseMirror `default` or `validate`
+where clear and declared via `attrFormats` where ambiguous (such as `default: null` holding objects
+or numbers).
+
+Whitespace inside `whitespace: "pre"` blocks and single-line text (`<paragraph>  </paragraph>`) is
+kept verbatim. In non-`pre` blocks, raw pretty-print newlines at the block's edges (and spaces
+around them) are dropped when read, while real edge newlines are written as `&#10;` so round-trips
+stay lossless.
 
 ```ts
-import { toXml, XmlReader } from "articulated-ops/xml"
+import { Xml } from "articulated-ops/xml"
 
-const reader = new XmlReader({ schema, parser: new DOMParser() })
-toXml(doc, idList)
+const xml = new Xml({ schema, attrSchemas, attrFormats, newBlockAttrs })
+xml.write(doc, idList)
 edit(doc, idList, {
   op: "insert",
   at: "after",
   id,
-  content: reader.blocks("<paragraph>New</paragraph>"),
+  content: xml.blocks("<paragraph>New</paragraph>"),
 })
 ```
 

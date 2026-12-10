@@ -19,12 +19,7 @@
     "lint:oxfmt": "oxfmt --check .",
     "fmt": "oxfmt ."
   },
-  "dependencies": {
-    "@types/lodash-es": "^4.17.12",
-    "lodash-es": "^4.17.21"
-  },
   "devDependencies": {
-    "@xmldom/xmldom": "^0.9.10",
     "articulated": "^1.4.0",
     "oxfmt": "^0.82.0",
     "oxlint": "^1.97.0",

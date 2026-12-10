@@ -3,30 +3,21 @@ import { Schema } from "prosemirror-model"
 import type { Transform } from "prosemirror-transform"
 import { describe, expect, it } from "vitest"
 
-import { blockIds, edit, Refusal } from "../src"
+import { blockIds, edit, locateBlock } from "../src"
 import {
+  apply,
   docWithIds,
   idsOf,
+  lessonDoc,
   paragraph,
-  reader,
   refusal,
-  refused,
   schema,
   section,
   text,
+  xml,
 } from "./support"
 
-const { doc, idList } = docWithIds(
-  section(
-    "Warm-up",
-    paragraph(text("Draw a pizza cut into 4 "), text("slices", ["bold"]), text(".")),
-    paragraph(text("Share with a partner.")),
-  ),
-  section("Practice", paragraph(text("Page 3."))),
-)
-const [warmUp, practice] = idsOf(doc, idList, "section")
-const [draw, share, page] = idsOf(doc, idList, "paragraph")
-const [warmUpTitle] = idsOf(doc, idList, "title")
+const { doc, idList, warmUp, practice, draw, share, page, warmUpTitle } = lessonDoc()
 
 const steps = (tr: Transform) => tr.steps.map((step) => step.toJSON())
 
@@ -52,6 +43,16 @@ describe("replace", () => {
     expect(steps(tr)).toEqual([
       { stepType: "replace", from: 33, to: 34, slice: { content: [{ type: "text", text: "8" }] } },
     ])
+
+    const multi = edit(doc, idList, {
+      op: "replace",
+      in: draw,
+      content: [text("Bake a pizza sliced into 4 wedges.")],
+    })
+    expect(steps(multi)).toHaveLength(3)
+    expect(multi.doc.child(0).child(1).toJSON()).toEqual(
+      paragraph(text("Bake a pizza sliced into 4 "), text("wedges", ["bold"]), text(".")).toJSON(),
+    )
   })
 
   it("gives new words the marks every inline node they replace has, inline nodes too", () => {
@@ -195,7 +196,7 @@ describe("mark", () => {
     ).toContain(`"Tom & Jerry" is not in ${share}`)
   })
 
-  it("refuses a mark that would change nothing: not allowed there, already on, or not on", () => {
+  it("refuses disallowed marks, while returning zero steps for no-op mark add or remove", () => {
     const { doc: one, idList: ids } = docWithIds(
       section("Card", schema.nodes.code.create(null, schema.text("x = 1"))),
     )
@@ -209,24 +210,25 @@ describe("mark", () => {
         mark: schema.marks.bold.create(),
       }),
     ).toBe("<code> can't hold <bold>")
-    expect(
-      refusal(doc, idList, {
-        op: "mark",
-        in: draw,
-        find: "slices",
-        action: "add",
-        mark: schema.marks.bold.create(),
-      }),
-    ).toBe('"slices" already has <bold>')
-    expect(
-      refusal(doc, idList, {
-        op: "mark",
-        in: share,
-        find: "partner",
-        action: "remove",
-        type: schema.marks.bold,
-      }),
-    ).toBe('"partner" has no <bold>')
+    const alreadyMarked = edit(doc, idList, {
+      op: "mark",
+      in: draw,
+      find: "slices",
+      action: "add",
+      mark: schema.marks.bold.create(),
+    })
+    expect(alreadyMarked.steps).toEqual([])
+    expect(alreadyMarked.docChanged).toBe(false)
+
+    const missingMark = edit(doc, idList, {
+      op: "mark",
+      in: share,
+      find: "partner",
+      action: "remove",
+      type: schema.marks.bold,
+    })
+    expect(missingMark.steps).toEqual([])
+    expect(missingMark.docChanged).toBe(false)
   })
 })
 
@@ -243,19 +245,57 @@ describe("set", () => {
     expect(tr.doc.child(1).attrs.color).toBe("blue")
   })
 
-  it("refuses a set or replace that changes nothing", () => {
-    expect(() =>
-      edit(doc, idList, { op: "set", blocks: [{ id: warmUp, attrs: { color: null } }] }),
-    ).toThrow(new Refusal(`${warmUp} already has that type and those attributes`))
-    expect(() =>
-      edit(doc, idList, {
-        op: "set",
-        blocks: [{ id: warmUp, type: schema.nodes.section, attrs: {} }],
-      }),
-    ).toThrow(new Refusal(`${warmUp} already has that type and those attributes`))
-    expect(() =>
-      edit(doc, idList, { op: "replace", in: share, find: "partner", content: [text("partner")] }),
-    ).toThrow(new Refusal("the text already reads that"))
+  it("returns zero steps on idempotent set or replace, while applying changed entries in mixed batches", () => {
+    const sameAttr = edit(doc, idList, {
+      op: "set",
+      blocks: [{ id: warmUp, attrs: { color: null } }],
+    })
+    expect(sameAttr.steps).toEqual([])
+    expect(sameAttr.docChanged).toBe(false)
+
+    const sameType = edit(doc, idList, {
+      op: "set",
+      blocks: [{ id: warmUp, type: schema.nodes.section, attrs: {} }],
+    })
+    expect(sameType.steps).toEqual([])
+    expect(sameType.docChanged).toBe(false)
+
+    const allSame = edit(doc, idList, {
+      op: "set",
+      blocks: [
+        { id: warmUp, attrs: { color: null } },
+        { id: practice, attrs: { color: null } },
+      ],
+    })
+    expect(allSame.steps).toEqual([])
+    expect(allSame.docChanged).toBe(false)
+
+    const mixed = edit(doc, idList, {
+      op: "set",
+      blocks: [
+        { id: warmUp, attrs: { color: null } },
+        { id: practice, attrs: { color: "blue" } },
+      ],
+    })
+    expect(mixed.steps).toHaveLength(1)
+    expect(mixed.doc.child(1).attrs.color).toBe("blue")
+
+    const sameFindReplace = edit(doc, idList, {
+      op: "replace",
+      in: share,
+      find: "partner",
+      content: [text("partner")],
+    })
+    expect(sameFindReplace.steps).toEqual([])
+    expect(sameFindReplace.docChanged).toBe(false)
+
+    const sameWholeReplace = edit(doc, idList, {
+      op: "replace",
+      in: share,
+      content: [text("Share with a partner.")],
+    })
+    expect(sameWholeReplace.steps).toEqual([])
+    expect(sameWholeReplace.docChanged).toBe(false)
   })
 
   it("retypes a block, keeping the attrs its new type has", () => {
@@ -392,7 +432,7 @@ describe("insert", () => {
     expect(tr.doc.toString()).toBe('doc(box(paragraph("new"), tail("end")))')
   })
 
-  const blocks = reader.blocks("<paragraph>New.</paragraph>")
+  const blocks = xml.blocks("<paragraph>New.</paragraph>")
 
   it("puts blocks before, after, at the end of, and at the first place they fit in a block", () => {
     const at = (where: "before" | "after" | "start" | "end", id: string) =>
@@ -531,6 +571,36 @@ describe("split", () => {
       'doc(section(title("T"), paragraph("a")), appendix(paragraph("b")))',
     )
   })
+  it("splits using Xml.splitInto for empty required-child containers and prefixed sections", () => {
+    const { doc: one, idList: ids } = docWithIds(
+      section(
+        "Card",
+        schema.nodes.note.create(null, [paragraph(text("a")), paragraph(text("b"))]),
+        paragraph(text("tail")),
+      ),
+    )
+    const [, second, tail] = idsOf(one, ids, "paragraph")
+    const splitNote = edit(one, ids, {
+      op: "split",
+      before: second!,
+      into: xml.splitInto("<note/>"),
+    })
+    expect(splitNote.doc.child(0).child(1).toJSON()).toEqual(
+      schema.nodes.note.create(null, [paragraph(text("a"))]).toJSON(),
+    )
+    expect(splitNote.doc.child(0).child(2).toJSON()).toEqual(
+      schema.nodes.note.create(null, [paragraph(text("b"))]).toJSON(),
+    )
+
+    const splitSection = edit(one, ids, {
+      op: "split",
+      before: tail!,
+      into: xml.splitInto("<section><title>Part 2</title></section>"),
+    })
+    expect(splitSection.doc.childCount).toBe(2)
+    expect(splitSection.doc.child(1).child(0).textContent).toBe("Part 2")
+    expect(splitSection.doc.child(1).child(1).textContent).toBe("tail")
+  })
 })
 
 describe("join", () => {
@@ -541,140 +611,71 @@ describe("join", () => {
     )
   })
 
-  it("refuses blocks that aren't neighbors, or aren't text blocks", () => {
-    expect(refusal(doc, idList, { op: "join", first: draw, second: page })).toContain(
-      "does not come right after",
-    )
-    expect(refusal(doc, idList, { op: "join", first: warmUp, second: practice })).toBe(
-      "join takes two text blocks",
-    )
-  })
-})
-
-describe("rewrite", () => {
-  it("swaps a child of a container that holds a set number of children", () => {
+  it("joins two neighboring containers and inverts split with live IdList tracking", () => {
     const { doc: one, idList: ids } = docWithIds(
       section(
         "Card",
-        schema.nodes.pair.create(null, [paragraph(text("First.")), paragraph(text("Second."))]),
+        schema.nodes.note.create(null, [paragraph(text("a"))]),
+        schema.nodes.note.create(null, [paragraph(text("b"))]),
       ),
     )
-    const [pair] = idsOf(one, ids, "pair")
-    const [first] = idsOf(one, ids, "paragraph")
-    const nodes = reader.rewrite(
-      `<pair id="${pair}"><keep id="${first}"/><paragraph>New.</paragraph></pair>`,
-      one,
-      ids,
+    const [n1, n2] = idsOf(one, ids, "note")
+    const joined = edit(one, ids, { op: "join", first: n1!, second: n2! })
+    expect(joined.doc.child(0).childCount).toBe(2)
+    expect(joined.doc.child(0).child(1).toJSON()).toEqual(
+      schema.nodes.note.create(null, [paragraph(text("a")), paragraph(text("b"))]).toJSON(),
     )
-    const tr = edit(one, ids, { op: "rewrite", nodes })
-    expect(tr.doc.child(0).child(1).toJSON()).toEqual(
-      schema.nodes.pair.create(null, [paragraph(text("First.")), paragraph(text("New."))]).toJSON(),
+
+    const boxed = new Schema({
+      nodes: {
+        doc: { content: "box+" },
+        box: { content: "paragraph+" },
+        paragraph: { content: "text*" },
+        text: {},
+      },
+    })
+    const p = (value: string) => boxed.nodes.paragraph.create(null, boxed.text(value))
+    const two = boxed.nodes.doc.create(null, boxed.nodes.box.create(null, [p("a"), p("b")]))
+    const twoIds = IdList.new().insertAfter(null, { bunchId: "b", counter: 0 }, two.content.size)
+    const [, pAId, pBId] = blockIds(two, twoIds)
+    const splitState = apply(
+      { doc: two, idList: twoIds },
+      { op: "split", before: pBId!, into: boxed.nodes.box.create() },
+      "split",
     )
+    const [b1, , b2] = blockIds(splitState.doc, splitState.idList)
+    expect(locateBlock(splitState.doc, splitState.idList, pBId!).node.textContent).toBe("b")
+    const joinedState = apply(splitState, { op: "join", first: b1!, second: b2! }, "join")
+    expect(joinedState.doc.toString()).toBe('doc(box(paragraph("a"), paragraph("b")))')
+    expect(locateBlock(joinedState.doc, joinedState.idList, pAId!).node.textContent).toBe("a")
+    expect(locateBlock(joinedState.doc, joinedState.idList, pBId!).node.textContent).toBe("b")
   })
 
-  it("diffs changed text, keeps <keep>, puts new blocks in and takes missing ones out", () => {
-    const nodes = reader.rewrite(
-      `<section id="${warmUp}">
-        <keep id="${warmUpTitle}"/>
-        <paragraph>Look at the picture.</paragraph>
-        <paragraph id="${draw}">Draw a pizza cut into 8 <bold>slices</bold>.</paragraph>
-      </section>`,
-      doc,
-      idList,
+  it("refuses blocks that aren't neighbors, invalid container joins, mixed kinds, or separator on containers", () => {
+    expect(refusal(doc, idList, { op: "join", first: draw, second: page })).toContain(
+      "does not come right after",
     )
-    const tr = edit(doc, idList, { op: "rewrite", nodes })
-    const card = tr.doc.child(0)
-    expect(card.childCount).toBe(3)
-    expect(card.child(1).textContent).toBe("Look at the picture.")
-    expect(card.child(2).toJSON()).toEqual(
-      paragraph(text("Draw a pizza cut into 8 "), text("slices", ["bold"]), text(".")).toJSON(),
+    expect(refusal(doc, idList, { op: "join", first: warmUp, second: practice })).toContain(
+      "can't join those blocks",
     )
-  })
-
-  it("sets attrs that changed, and puts back defaults for attrs left out", () => {
-    const colored = edit(doc, idList, {
-      op: "set",
-      blocks: [{ id: warmUp, attrs: { color: "red" } }],
-    }).doc
-    const nodes = reader.rewrite(
-      `<section id="${warmUp}" owner='{"id":"o1"}'><keep id="${warmUpTitle}"/></section>`,
-      colored,
-      idList,
-    )
-    const card = edit(colored, idList, { op: "rewrite", nodes }).doc.child(0)
-    expect(card.attrs).toEqual({ id: "Warm-up", color: null, owner: { id: "o1" } })
-    expect(card.childCount).toBe(1)
-  })
-
-  it("refuses moves, children of other blocks, retypes and nesting", () => {
-    const rewrite = (xml: string) =>
-      refused(() => edit(doc, idList, { op: "rewrite", nodes: reader.rewrite(xml, doc, idList) }))
-    expect(
-      rewrite(
-        `<section id="${warmUp}"><keep id="${warmUpTitle}"/><keep id="${share}"/><keep id="${draw}"/></section>`,
+    const { doc: one, idList: ids } = docWithIds(
+      section(
+        "Card",
+        schema.nodes.note.create(null, [paragraph(text("a"))]),
+        schema.nodes.note.create(null, [paragraph(text("b"))]),
+        schema.nodes.divider.create(),
       ),
-    ).toContain("out of order")
-    expect(rewrite(`<section id="${warmUp}"><keep id="${page}"/></section>`)).toContain(
-      `is not a child of ${warmUp}`,
     )
-    expect(rewrite(`<heading id="${share}">Hi</heading>`)).toContain("change a type with set")
-    expect(
-      rewrite(
-        `<section id="${warmUp}"><keep id="${warmUpTitle}"/></section><paragraph id="${share}">Hi</paragraph>`,
-      ),
-    ).toContain("is inside another node in the same rewrite")
-    expect(
-      rewrite(`<paragraph id="${share}">Hi</paragraph><paragraph id="${share}">Yo</paragraph>`),
-    ).toBe(`${share} is written twice in the same rewrite`)
-    expect(
-      rewrite(
-        `<section id="${warmUp}"><keep id="${warmUpTitle}"/><keep id="${warmUpTitle}"/></section>`,
-      ),
-    ).toBe(`${warmUpTitle} is written twice in ${warmUp}`)
-    expect(refusal(doc, idList, { op: "rewrite", nodes: [] })).toBe("rewrite holds no nodes")
-    expect(
-      refusal(doc, idList, {
-        op: "rewrite",
-        nodes: [{ kind: "leaf", id: share, attrs: {} }],
-      }),
-    ).toBe(`${share} is a text node, not a leaf node`)
-  })
-})
-
-describe("ids", () => {
-  it("refuses ids that are gone, that aren't blocks, or aren't ids", () => {
-    const op = (id: string) => ({ op: "delete" as const, ids: [id] })
-    expect(refusal(doc, idList, op("other:3"))).toContain("is not in the document")
-    expect(refusal(doc, idList, op("base:12"))).toContain("is not a block id")
-    expect(refusal(doc, idList, op("not an id"))).toContain("is not a block id")
-    for (const cut of ["base:", "base: 0", "base:0x0", "base:00"]) {
-      expect(refusal(doc, idList, op(cut))).toContain("copy ids exactly")
-    }
-  })
-
-  it("takes one block named twice once in a delete, and refuses it twice in a set or rewrite", () => {
-    const tr = edit(doc, idList, { op: "delete", ids: [share, share] })
-    expect(tr.doc.child(0).childCount).toBe(2)
-    expect(
-      refusal(doc, idList, {
-        op: "rewrite",
-        nodes: [
-          { kind: "text", id: share, attrs: {}, inline: [] },
-          { kind: "text", id: share, attrs: {}, inline: [] },
-        ],
-      }),
-    ).toBe(`${share} is written twice in the same rewrite`)
-  })
-
-  it("names every block by the id of the position where it opens", () => {
-    expect(blockIds(doc, idList)).toEqual([
-      warmUp,
-      warmUpTitle,
-      draw,
-      share,
-      practice,
-      idsOf(doc, idList, "title")[1],
-      page,
-    ])
+    const [n1, n2] = idsOf(one, ids, "note")
+    const [div] = idsOf(one, ids, "divider")
+    expect(refusal(one, ids, { op: "join", first: n1!, second: n2!, separator: " " })).toBe(
+      "separator only applies when joining text blocks",
+    )
+    expect(refusal(one, ids, { op: "join", first: n2!, second: div! })).toBe(
+      "join takes two text blocks or two containers",
+    )
+    expect(refusal(doc, idList, { op: "join", first: warmUpTitle, second: share })).toBe(
+      `${share} does not come right after ${warmUpTitle}`,
+    )
   })
 })

@@ -1,7 +1,13 @@
-import { isEqual } from "lodash-es"
 import { type Attrs, type MarkType, NodeType } from "prosemirror-model"
 
-import { type AttrSpecs, attrSpecs, passesValidate, refuseUnknownAttrs } from "../attrs"
+import {
+  type AttrSpecs,
+  attrSpecs,
+  deepEqual,
+  own,
+  refuseInvalidAttrs,
+  refuseUnknownAttrs,
+} from "../attrs"
 import { Refusal } from "../refusal"
 import { xmlAttribute } from "./escape"
 
@@ -20,6 +26,13 @@ type AttributeFields = { readonly [name: string]: AttrField }
 export interface AttrSchema {
   readonly shape: AttributeFields
 }
+
+export type AttrFormat = "text" | "json"
+export type AttrFormats = { readonly [type: string]: { readonly [attr: string]: AttrFormat } }
+
+type WireFormat =
+  | { readonly format: "text" }
+  | { readonly format: "json"; readonly sample?: unknown }
 
 export const ID_ATTRIBUTE = "id"
 
@@ -40,112 +53,141 @@ export function visibleDefaults(type: NodeType | MarkType): Record<string, unkno
   )
 }
 
-/**
- * The attrs that differ from their default, as XML attributes: text as it is, unless it would read
- * as JSON, and anything else as its JSON, so each value reads back as itself.
- */
-export function attributesXml(attrs: Attrs, type: NodeType | MarkType): string {
+function resolveFormat(
+  type: NodeType | MarkType,
+  name: string,
+  spec: AttrSpecs[string],
+  formats: AttrFormats,
+): WireFormat {
+  const typeFormats = own(formats, type.name)
+  const format = typeFormats && own(typeFormats, name)
+  if (format) return { format }
+  if (Object.hasOwn(spec, "default") && spec.default !== null && spec.default !== undefined) {
+    return typeof spec.default === "string"
+      ? { format: "text" }
+      : { format: "json", sample: spec.default }
+  }
+  if (typeof spec.validate === "string") {
+    const nonNull = spec.validate.split("|").filter((part) => part !== "null")
+    if (nonNull.length > 0 && nonNull.every((part) => part === "string")) {
+      return { format: "text" }
+    }
+    if (nonNull.length > 0 && !nonNull.includes("string")) {
+      return { format: "json" }
+    }
+  }
+  return { format: "text" }
+}
+
+/** Attrs that differ from their default, encoded as verbatim text or JSON per `resolveFormat`. */
+export function attributesXml(
+  attrs: Attrs,
+  type: NodeType | MarkType,
+  formats: AttrFormats = {},
+): string {
   const specs = visibleSpecs(type)
   return Object.keys(attrs)
     .sort()
     .filter((name) => {
       if (!Object.hasOwn(specs, name)) return false
+      const value = attrs[name]
+      if (value === undefined) return false
       const spec = specs[name]!
-      return !(Object.hasOwn(spec, "default") && isEqual(spec.default, attrs[name]))
+      return !(Object.hasOwn(spec, "default") && deepEqual(spec.default, value))
     })
     .map((name) => {
       const value = attrs[name]
-      const asText = typeof value === "string" && parsedJson(value).length === 0
-      return xmlAttribute(name, asText ? value : JSON.stringify(value))
+      if (resolveFormat(type, name, specs[name]!, formats).format === "json") {
+        return xmlAttribute(name, JSON.stringify(value))
+      }
+      if (typeof value !== "string") {
+        throw new Error(
+          `<${type.name}>.${name} is not a string (${typeof value}); declare it as "json" in attrFormats`,
+        )
+      }
+      return xmlAttribute(name, value)
     })
     .join("")
 }
 
-/** Text that reads as JSON is that JSON, else the text; a zod field, or the attr's type, can pick the text. */
+/** Reads XML attributes according to each attr's declared or inferred wire format. */
 export function readAttributes(
   attributes: Iterable<{ name: string; value: string }>,
   type: NodeType | MarkType,
   fields: AttributeFields,
-  current?: Attrs,
+  formats: AttrFormats = {},
 ): Attrs {
   const specs = visibleSpecs(type)
   const attrs: Record<string, unknown> = {}
   for (const { name, value } of attributes) {
     refuseUnknownAttrs(type, [name], specs)
     const spec = specs[name]!
-    const sample = current && Object.hasOwn(current, name) ? current[name] : spec.default
-    const readings = [...parsedJson(value), value]
-    const field = Object.hasOwn(fields, name) ? fields[name] : undefined
-    if (field) attrs[name] = checked(field, readings, type.name, name, value)
-    else if (spec.validate !== undefined) {
-      attrs[name] = validated(spec.validate, readings, type.name, name, value)
-    } else attrs[name] = typedLike(sample, readings, type.name, name, value)
+    const wire = resolveFormat(type, name, spec, formats)
+    const parsed =
+      wire.format === "json" ? parseJsonAttr(value, wire.sample, type.name, name) : value
+    const field = own(fields, name)
+    if (field) {
+      attrs[name] = checked(field, parsed, type.name, name, value)
+    } else {
+      if (wire.format === "json" && wire.sample !== undefined && parsed !== null) {
+        refuseTypeMismatch(wire.sample, parsed, type.name, name, value)
+      }
+      attrs[name] = parsed
+    }
   }
+  refuseInvalidAttrs(type, attrs)
   return attrs
 }
 
-/** The first reading ProseMirror's `validate` takes, as a zod field picks one. */
-function validated(
-  validate: string | ((value: unknown) => void),
-  readings: unknown[],
+function parseJsonAttr(written: string, sample: unknown, owner: string, name: string): unknown {
+  try {
+    return JSON.parse(written)
+  } catch {
+    throw typeHintRefusal(sample, owner, name, written)
+  }
+}
+
+function refuseTypeMismatch(
+  sample: unknown,
+  parsed: unknown,
   owner: string,
   name: string,
   written: string,
-): unknown {
-  const reading = readings.find((value) => passesValidate(validate, value))
-  if (reading === undefined) throw new Refusal(`${owner} ${name} can't be "${written}"`)
-  return reading
+): void {
+  const expected = Array.isArray(sample) ? "array" : typeof sample
+  const actual = Array.isArray(parsed) ? "array" : typeof parsed
+  if (expected !== actual) throw typeHintRefusal(sample, owner, name, written)
 }
 
-/** The value as JSON, if it is JSON, in a list so a reading that isn't one is left out. */
-function parsedJson(text: string): unknown[] {
-  try {
-    return [JSON.parse(text)]
-  } catch {
-    return []
+function typeHintRefusal(sample: unknown, owner: string, name: string, written: string): Refusal {
+  const shown = JSON.stringify(written)
+  if (Array.isArray(sample)) return new Refusal(`${owner} ${name} is an array, written as JSON`)
+  switch (typeof sample) {
+    case "number":
+      return new Refusal(`${owner} ${name} is a number, not ${shown}`)
+    case "boolean":
+      return new Refusal(`${owner} ${name} is true or false, not ${shown}`)
+    case "object":
+      if (sample !== null) return new Refusal(`${owner} ${name} is an object, written as JSON`)
   }
+  return new Refusal(`${owner} ${name} must be valid JSON, not ${shown}`)
 }
 
 function checked(
   field: AttrField,
-  readings: unknown[],
+  value: unknown,
   owner: string,
   name: string,
   written: string,
 ): unknown {
-  const results = readings.map((reading) => field.safeParse(reading))
-  for (const result of results) if (result.success) return result.data
-  const first = results[0]
-  const issue = first && !first.success ? first.error.issues[0] : undefined
+  const result = field.safeParse(value)
+  if (result.success) return result.data
+  const issue = result.error.issues[0]
   const message = issue?.message ?? "invalid"
   if (issue?.path.length) {
     throw new Refusal(
       `${owner} ${[name, ...issue.path].map(String).join(".")} is invalid: ${message}`,
     )
   }
-  throw new Refusal(`${owner} ${name} can't be "${written}": ${message}`)
-}
-
-/** Without a zod field, the first reading with its current value's or default's type, or null. */
-function typedLike(
-  sample: unknown,
-  readings: unknown[],
-  owner: string,
-  name: string,
-  written: string,
-): unknown {
-  if (sample === null || sample === undefined) return readings[0]
-  const expected = Array.isArray(sample) ? "array" : typeof sample
-  const typed = readings.find(
-    (value) => expected === (Array.isArray(value) ? "array" : typeof value),
-  )
-  if (typed !== undefined) return typed
-  if (readings.includes(null)) return null
-  if (expected === "number") throw new Refusal(`${owner} ${name} is a number, not "${written}"`)
-  if (expected === "boolean") {
-    throw new Refusal(`${owner} ${name} is true or false, not "${written}"`)
-  }
-  throw new Refusal(
-    `${owner} ${name} is ${expected === "array" ? "an array" : "an object"}, written as JSON`,
-  )
+  throw new Refusal(`${owner} ${name} can't be ${JSON.stringify(written)}: ${message}`)
 }
