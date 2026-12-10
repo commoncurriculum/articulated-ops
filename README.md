@@ -1,0 +1,42 @@
+# articulated-ops
+
+Edit a [ProseMirror](https://prosemirror.net) document by block id, where ids come from an
+[articulated](https://github.com/mweidner037/articulated) `IdList`. An op names blocks by the id
+of the position where they open, so an id read earlier still means the same block after other
+edits. Each op becomes the ProseMirror steps that make it, or a refusal that says how to fix it.
+
+```ts
+import { edit } from "articulated-ops"
+
+const result = edit(doc, idList, { op: "delete", ids: ["d8f2a1b0c3.0:41"] })
+if ("refused" in result) return result.refused
+result.tr.steps
+```
+
+Ops: `replace`, `mark`, `set`, `insert`, `delete`, `split`, `join`, `rewrite`. Their shapes are
+the `Op` type in `src/edit.ts`.
+
+## XML
+
+`articulated-ops/xml` writes a document as XML, which costs an LLM far fewer tokens than
+ProseMirror JSON, and reads the nodes an op takes back from XML. The XML is the JSON one for one:
+each element is a node named by its type, each block carries its id, attrs left at their default
+are left out, and object attrs are written as dotted paths (`owner.id="o1"`).
+
+```ts
+import { findFromXml, toXml, XmlReader } from "articulated-ops/xml"
+
+const reader = new XmlReader({ schema, parser: new DOMParser() })
+toXml(doc, idList)
+edit(doc, idList, {
+  op: "insert",
+  at: "after",
+  id,
+  content: reader.blocks("<paragraph>New</paragraph>"),
+})
+```
+
+## Development
+
+`pnpm test` runs the tests against real ProseMirror and articulated. `pnpm lint` type checks,
+lints and checks formatting.
