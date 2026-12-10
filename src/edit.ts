@@ -10,7 +10,7 @@ import {
   type ResolvedPos,
   Slice,
 } from "prosemirror-model"
-import { ReplaceAroundStep, ReplaceStep, Transform } from "prosemirror-transform"
+import { ReplaceAroundStep, ReplaceStep, type Step, Transform } from "prosemirror-transform"
 
 import { attrSpecs, refuseUnknownAttrs } from "./attrs"
 import { locateBlock, type Located } from "./ids"
@@ -188,7 +188,8 @@ class Editing {
 
   private splitOp({ before, into }: Extract<Op, { op: "split" }>) {
     const { pos } = this.locate(before)
-    const parent = this.doc.resolve(pos).parent
+    const $pos = this.doc.resolve(pos)
+    const parent = $pos.parent
     if (parent === this.doc) throw new Refusal(`${before} is not inside a block to split`)
     if (kindOf(into.type) !== "container") {
       throw new Refusal(
@@ -197,15 +198,12 @@ class Editing {
     }
     // Wraps the blocks from `before` on rather than joining them into `into`, as ProseMirror only
     // joins types whose content can start the same way.
-    const end = this.doc.resolve(pos).end()
+    const end = $pos.end()
     const slice = new Slice(Fragment.from([parent.copy(), into]), 1, 0)
-    const step = new ReplaceAroundStep(pos, end + 1, pos, end, slice, 2 + into.content.size, true)
-    const result = this.tr.maybeStep(step)
-    if (result.failed) {
-      throw new Refusal(
-        `can't split the <${parent.type.name}> into a <${into.type.name}> there: ${result.failed}`,
-      )
-    }
+    this.apply(
+      new ReplaceAroundStep(pos, end + 1, pos, end, slice, 2 + into.content.size, true),
+      `split the <${parent.type.name}> into a <${into.type.name}> there`,
+    )
   }
 
   private joinOp({ first: firstId, second: secondId, separator }: Extract<Op, { op: "join" }>) {
@@ -412,15 +410,15 @@ class Editing {
     this.change(`make ${id} a <${type.name}>`, () => this.tr.setNodeMarkup(mapped, type, attrs))
   }
 
-  private replace(from: number, to: number, content: Fragment, what: string): void {
-    this.step(from, to, new Slice(content, 0, 0), what)
-  }
-
   /** An insert (`from` = `to`) lands before content earlier steps put at the same place. */
-  private step(from: number, to: number, slice: Slice, what: string): void {
+  private replace(from: number, to: number, content: Fragment, what: string): void {
     const mappedFrom = this.tr.mapping.map(from, from === to ? -1 : 1)
     const mappedTo = from === to ? mappedFrom : this.tr.mapping.map(to, -1)
-    const result = this.tr.maybeStep(new ReplaceStep(mappedFrom, mappedTo, slice))
+    this.apply(new ReplaceStep(mappedFrom, mappedTo, new Slice(content, 0, 0)), what)
+  }
+
+  private apply(step: Step, what: string): void {
+    const result = this.tr.maybeStep(step)
     if (result.failed) throw new Refusal(`can't ${what}: ${result.failed}`)
   }
 
