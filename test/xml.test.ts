@@ -191,6 +191,7 @@ describe("XmlReader", () => {
       pre.nodes.paragraph.create(null, pre.text("hi\n")),
       pre.nodes.paragraph.create(null, pre.text("\nlead")),
       pre.nodes.paragraph.create(null, pre.text("a\rb")),
+      pre.nodes.paragraph.create(null, pre.text(String.fromCharCode(0x2028, 97, 0x85, 98, 0x2029))),
       pre.nodes.code.create(null, pre.text("\nif (x) {\n  y()\n}\n")),
     ])
     const ids = IdList.new().insertAfter(null, { bunchId: "b", counter: 0 }, one.content.size)
@@ -204,7 +205,7 @@ describe("XmlReader", () => {
       find: preReader.find("{\n  y()"),
       content: [pre.text("{\n  z()")],
     })
-    expect(found.doc.child(5).textContent).toBe("\nif (x) {\n  z()\n}\n")
+    expect(found.doc.child(6).textContent).toBe("\nif (x) {\n  z()\n}\n")
     expect(preReader.blocks("<paragraph>\n  hi\n</paragraph>")[0]!.textContent).toBe("hi")
   })
 

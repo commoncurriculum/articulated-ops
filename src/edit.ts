@@ -1,5 +1,5 @@
 import type { IdList } from "articulated"
-import { isEqual, uniqBy } from "lodash-es"
+import { isEqual, sortBy, uniqBy } from "lodash-es"
 import {
   type Attrs,
   Fragment,
@@ -172,8 +172,19 @@ class Editing {
     const outermost = located.filter(
       (inner) => !located.some((outer) => outer !== inner && contains(outer, inner)),
     )
-    for (const { node, pos } of outermost) {
-      this.replace(pos, pos + node.nodeSize, Fragment.empty, `delete <${node.type.name}>`)
+    // A run of neighbours goes in one step, as the content between steps may not be valid.
+    const runs: Located[][] = []
+    for (const block of sortBy(outermost, "pos")) {
+      const run = runs.at(-1)
+      const last = run?.at(-1)
+      if (run && last && last.pos + last.node.nodeSize === block.pos) run.push(block)
+      else runs.push([block])
+    }
+    for (const run of runs) {
+      const first = run[0]!
+      const last = run.at(-1)!
+      const what = run.length === 1 ? `<${first.node.type.name}>` : "those blocks"
+      this.replace(first.pos, last.pos + last.node.nodeSize, Fragment.empty, `delete ${what}`)
     }
   }
 
@@ -355,10 +366,11 @@ class Editing {
     const offsets: number[] = []
     node.forEach((_child, offset) => offsets.push(offset))
     offsets.push(node.content.size)
-    const indexes = offsets.map((_offset, index) => index)
-    if (at === "end") indexes.reverse()
-    const fits = indexes.find((index) => node.canReplace(index, index, nodes))
-    return pos + 1 + offsets[fits ?? (at === "end" ? node.childCount : 0)]!
+    for (let step = 0; step <= node.childCount; step++) {
+      const index = at === "end" ? node.childCount - step : step
+      if (node.canReplace(index, index, nodes)) return pos + 1 + offsets[index]!
+    }
+    return pos + 1 + (at === "end" ? node.content.size : 0)
   }
 
   /** One AttrStep per changed attr, so a concurrent edit to another attr still applies. */

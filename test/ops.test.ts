@@ -390,6 +390,30 @@ describe("delete", () => {
     expect(tr.doc.child(0).attrs.id).toBe("Practice")
   })
 
+  it("deletes neighbours together, so a pair the content needs can go at once", () => {
+    const paired = new Schema({
+      nodes: {
+        doc: { content: "list" },
+        list: { content: "(term detail)+" },
+        term: { content: "text*" },
+        detail: { content: "text*" },
+        text: {},
+      },
+    })
+    const { term, detail } = paired.nodes
+    const list = paired.nodes.list.create(null, [
+      term.create(null, paired.text("a")),
+      detail.create(null, paired.text("A")),
+      term.create(null, paired.text("b")),
+      detail.create(null, paired.text("B")),
+    ])
+    const one = paired.nodes.doc.create(null, list)
+    const ids = IdList.new().insertAfter(null, { bunchId: "l", counter: 0 }, one.content.size)
+    const [, , , secondTerm, secondDetail] = blockIds(one, ids)
+    const tr = edit(one, ids, { op: "delete", ids: [secondDetail!, secondTerm!] })
+    expect(tr.doc.toString()).toBe('doc(list(term("a"), detail("A")))')
+  })
+
   it("refuses a delete of no blocks", () => {
     expect(refusal(doc, idList, { op: "delete", ids: [] })).toBe("delete names no blocks")
   })
