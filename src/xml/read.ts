@@ -232,10 +232,13 @@ export class XmlReader {
     if (whole) return whole
     // An edge run is only text, so its length is also its size as a fragment.
     const lead = edgeRun(existing.content, false).length
-    const blank = lead === existing.size
-    const tail = blank ? 0 : edgeRun(existing.content, true).length
-    const led = trimEdge(Fragment.from(nodes), false, existing.cut(0, blank ? 0 : lead))
-    return trimEdge(led, true, existing.cut(existing.size - tail)).content.slice()
+    const tail = edgeRun(existing.content, true).length
+    const [ownLead, ownTail] =
+      lead === existing.size
+        ? [Fragment.empty, Fragment.empty]
+        : [existing.cut(0, lead), existing.cut(existing.size - tail)]
+    const led = trimEdge(Fragment.from(nodes), false, ownLead)
+    return trimEdge(led, true, ownTail).content.slice()
   }
 
   /** Text as written; `inlineFrom` decides what its line breaks mean. */
@@ -385,7 +388,7 @@ function refuseLeafContent(element: XmlElement): void {
   }
 }
 
-/** The whitespace at one edge of `nodes`, across text nodes, and how much of it each node holds. */
+/** The whitespace at one edge of `nodes`, across text nodes. */
 function edgeRun(nodes: readonly PMNode[], atEnd: boolean): string {
   let run = ""
   for (let k = 0; k < nodes.length; k++) {
