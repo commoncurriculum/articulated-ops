@@ -358,49 +358,6 @@ describe("inline nodes with content", () => {
     expect(read.toJSON()).toEqual(one.child(0).child(1).child(1).toJSON())
   })
 
-  it("extends a mark that isn't inclusive over new words only between two units holding it", () => {
-    const link = schema.marks.link.create({ href: "x" })
-    const { doc: two, idList: twoIds } = docWithIds(
-      section("Card", paragraph(text("see "), schema.text("docs now", [link]), text("."))),
-    )
-    const [only] = idsOf(two, twoIds, "paragraph")
-    const linked = (find: string | undefined, content: string) =>
-      edit(two, twoIds, { op: "replace", in: only, find, content: [text(content)] })
-        .doc.child(0)
-        .child(1)
-        .toJSON()
-        .content.filter((node: { marks?: unknown }) => node.marks)
-        .map((node: { text: string }) => node.text)
-    expect(linked(undefined, "see docs now and more.")).toEqual(["docs now"])
-    expect(linked("docs now", "docs, now")).toEqual(["docs, now"])
-    expect(linked("docs now", "docs now!")).toEqual(["docs now"])
-  })
-
-  it("gives plain text the marks of the found text, wherever the new words land", () => {
-    const { doc: two, idList: twoIds } = docWithIds(
-      section("Card", paragraph(text("Cut 4 "), text("slices", ["bold"]), text("."))),
-    )
-    const [only] = idsOf(two, twoIds, "paragraph")
-    for (const find of [undefined, "4 slices"]) {
-      const content = find ? "4 wedges" : "Cut 4 wedges."
-      const tr = edit(two, twoIds, { op: "replace", in: only, find, content: [text(content)] })
-      expect(tr.doc.child(0).child(1).child(1).toJSON()).toEqual(text("wedges", ["bold"]).toJSON())
-    }
-    for (const content of ["big slices", "slices too"]) {
-      const tr = edit(two, twoIds, {
-        op: "replace",
-        in: only,
-        find: "slices",
-        content: [text(content)],
-      })
-      expect(tr.doc.child(0).child(1).toJSON().content).toEqual([
-        { type: "text", text: "Cut 4 " },
-        { type: "text", text: content, marks: [{ type: "bold" }] },
-        { type: "text", text: "." },
-      ])
-    }
-  })
-
   it("counts one as one character, so a find can't land inside it", () => {
     const [only] = idsOf(one, ids, "paragraph")
     expect(
@@ -435,16 +392,25 @@ describe("inline nodes with content", () => {
   })
 })
 
-it("reads null as null for an attr that isn't text, as toXml writes it", () => {
-  expect(reader.attributes([{ name: "name", value: "null" }], schema.nodes.mention)).toEqual({
-    name: "null",
+describe("attrs", () => {
+  it("reads null as null for an attr that isn't text, as toXml writes it", () => {
+    expect(reader.attributes([{ name: "name", value: "null" }], schema.nodes.mention)).toEqual({
+      name: "null",
+    })
+    expect(reader.attributes([{ name: "level", value: "null" }], schema.nodes.heading)).toEqual({
+      level: null,
+    })
   })
-  expect(reader.attributes([{ name: "level", value: "null" }], schema.nodes.heading)).toEqual({
-    level: null,
-  })
-})
 
-it("leaves out a section's own id attr, which the XML's id stands in for", () => {
-  const { doc: one, idList: ids } = docWithIds(section("Only"))
-  expect(toXml(one, ids)).not.toContain('Only"')
+  it("leaves out a section's own id attr, which the XML's id stands in for", () => {
+    const { doc: one, idList: ids } = docWithIds(section("Only"))
+    expect(toXml(one, ids)).not.toContain('Only"')
+  })
+
+  it("refuses a new mark or node without an attr it needs", () => {
+    expect(refused(() => reader.inline("<comment>hi</comment>", paragraph()))).toBe(
+      '<comment> needs the attribute "id"',
+    )
+    expect(refused(() => reader.find("<link>hi</link>"))).toBe('<link> needs the attribute "href"')
+  })
 })

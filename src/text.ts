@@ -1,16 +1,23 @@
-import type { Fragment } from "prosemirror-model"
+import type { Fragment, Node as PMNode } from "prosemirror-model"
 
-import type { Located } from "./ids"
-
-/** `scope` if it is a text block, else the text blocks inside it. */
-export function textBlocksIn(scope: Located): Located[] {
-  if (scope.node.isTextblock) return [scope]
-  const blocks: Located[] = []
-  scope.node.descendants((node, offset) => {
-    if (node.isTextblock) blocks.push({ node, pos: scope.pos + 1 + offset })
-    return !node.isTextblock
+/** `node` if it is a text block, else the text blocks inside it, each with its offset from `node`. */
+export function textBlocksIn(node: PMNode): { block: PMNode; offset: number }[] {
+  if (node.isTextblock) return [{ block: node, offset: 0 }]
+  const blocks: { block: PMNode; offset: number }[] = []
+  node.descendants((child, offset) => {
+    if (child.isTextblock) blocks.push({ block: child, offset: 1 + offset })
+    return !child.isTextblock
   })
   return blocks
+}
+
+export const GRAPHEMES = new Intl.Segmenter(undefined, { granularity: "grapheme" })
+
+/** The indexes in `text` where a grapheme starts, and its end. */
+export function graphemeBoundaries(text: string): Set<number> {
+  const boundaries = new Set([text.length])
+  for (const { index } of GRAPHEMES.segment(text)) boundaries.add(index)
+  return boundaries
 }
 
 /** How plain text shows an inline node. */

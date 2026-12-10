@@ -46,11 +46,13 @@ export function visibleDefaults(type: NodeType | MarkType): Record<string, unkno
  */
 export function attributesXml(attrs: Attrs, type: NodeType | MarkType): string {
   const specs = visibleSpecs(type)
-  const defaults = visibleDefaults(type)
   return Object.keys(attrs)
     .sort()
-    .filter((name) => Object.hasOwn(specs, name))
-    .filter((name) => !(Object.hasOwn(defaults, name) && isEqual(defaults[name], attrs[name])))
+    .filter((name) => {
+      if (!Object.hasOwn(specs, name)) return false
+      const spec = specs[name]!
+      return !(Object.hasOwn(spec, "default") && isEqual(spec.default, attrs[name]))
+    })
     .map((name) => {
       const value = attrs[name]
       const asText = typeof value === "string" && parsedJson(value).length === 0
@@ -64,13 +66,24 @@ export function readAttributes(
   attributes: Iterable<{ name: string; value: string }>,
   type: NodeType | MarkType,
   fields: AttributeFields,
-  current: Attrs = {},
+  current?: Attrs,
 ): Attrs {
   const specs = visibleSpecs(type)
   const attrs: Record<string, unknown> = {}
-  for (const { name, value } of Array.from(attributes)) {
+  const written = Array.from(attributes)
+  if (!current) {
+    for (const [name, spec] of Object.entries(specs)) {
+      if (
+        !Object.hasOwn(spec, "default") &&
+        !written.some((attribute) => attribute.name === name)
+      ) {
+        throw new Refusal(`<${type.name}> needs the attribute "${name}"`)
+      }
+    }
+  }
+  for (const { name, value } of written) {
     refuseUnknownAttrs(type, [name], specs)
-    const sample = Object.hasOwn(current, name) ? current[name] : specs[name]?.default
+    const sample = current && Object.hasOwn(current, name) ? current[name] : specs[name]?.default
     const readings = [...parsedJson(value), value]
     const field = fields[name]
     attrs[name] = field

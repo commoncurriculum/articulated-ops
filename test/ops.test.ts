@@ -288,7 +288,78 @@ describe("set", () => {
   })
 })
 
+describe("replace with plain text", () => {
+  it("gives it the marks of the found text, wherever the new words land", () => {
+    const { doc: two, idList: twoIds } = docWithIds(
+      section("Card", paragraph(text("Cut 4 "), text("slices", ["bold"]), text("."))),
+    )
+    const [only] = idsOf(two, twoIds, "paragraph")
+    for (const find of [undefined, "4 slices"]) {
+      const content = find ? "4 wedges" : "Cut 4 wedges."
+      const tr = edit(two, twoIds, { op: "replace", in: only!, find, content: [text(content)] })
+      expect(tr.doc.child(0).child(1).child(1).toJSON()).toEqual(text("wedges", ["bold"]).toJSON())
+    }
+    for (const content of ["big slices", "slices too"]) {
+      const tr = edit(two, twoIds, {
+        op: "replace",
+        in: only!,
+        find: "slices",
+        content: [text(content)],
+      })
+      expect(tr.doc.child(0).child(1).toJSON().content).toEqual([
+        { type: "text", text: "Cut 4 " },
+        { type: "text", text: content, marks: [{ type: "bold" }] },
+        { type: "text", text: "." },
+      ])
+    }
+  })
+
+  it("extends a mark that isn't inclusive over new words only between two units holding it", () => {
+    const link = schema.marks.link.create({ href: "x" })
+    const { doc: two, idList: twoIds } = docWithIds(
+      section("Card", paragraph(text("see "), schema.text("docs now", [link]), text("."))),
+    )
+    const [only] = idsOf(two, twoIds, "paragraph")
+    const linked = (find: string | undefined, content: string) =>
+      edit(two, twoIds, { op: "replace", in: only!, find, content: [text(content)] })
+        .doc.child(0)
+        .child(1)
+        .toJSON()
+        .content.filter((node: { marks?: unknown }) => node.marks)
+        .map((node: { text: string }) => node.text)
+    expect(linked(undefined, "see docs now and more.")).toEqual(["docs now"])
+    expect(linked("docs now", "docs, now")).toEqual(["docs, now"])
+    expect(linked("docs now", "docs now!")).toEqual(["docs now"])
+  })
+
+  it("finds only whole characters, so a find can't split an emoji", () => {
+    const { doc: two, idList: twoIds } = docWithIds(section("Card", paragraph(text("ok 👍🏽 👍"))))
+    const [only] = idsOf(two, twoIds, "paragraph")
+    const tr = edit(two, twoIds, { op: "replace", in: only!, find: "👍", content: [text("✓")] })
+    expect(tr.doc.child(0).child(1).textContent).toBe("ok 👍🏽 ✓")
+  })
+})
+
 describe("insert", () => {
+  it("puts blocks at the end before a required last child", () => {
+    const boxed = new Schema({
+      nodes: {
+        doc: { content: "box" },
+        box: { content: "paragraph* tail" },
+        tail: { content: "text*" },
+        paragraph: { content: "text*" },
+        text: {},
+      },
+    })
+    const box = boxed.nodes.box.create(null, boxed.nodes.tail.create(null, boxed.text("end")))
+    const one = boxed.nodes.doc.create(null, box)
+    const ids = IdList.new().insertAfter(null, { bunchId: "b", counter: 0 }, one.content.size)
+    const [boxId] = blockIds(one, ids)
+    const content = [boxed.nodes.paragraph.create(null, boxed.text("new"))]
+    const tr = edit(one, ids, { op: "insert", at: "end", id: boxId!, content })
+    expect(tr.doc.toString()).toBe('doc(box(paragraph("new"), tail("end")))')
+  })
+
   const blocks = reader.blocks("<paragraph>New.</paragraph>")
 
   it("puts blocks before, after, at the end of, and at the first place they fit in a block", () => {

@@ -9,7 +9,7 @@ import {
   type Schema,
 } from "prosemirror-model"
 
-import type { Keep, NewBlock, Rewrite } from "../edit"
+import type { Keep, Rewrite } from "../edit"
 import { locateBlock } from "../ids"
 import { kindOf } from "../kind"
 import { Refusal } from "../refusal"
@@ -53,6 +53,7 @@ interface InlineOptions {
   holders: readonly NodeType[]
 }
 
+const OUTSIDE_A_BLOCK = "outside a block; wrap it in a block"
 const ELEMENT_NODE = 1
 const TEXT_NODE = 3
 const CDATA_SECTION_NODE = 4
@@ -73,7 +74,7 @@ export class XmlReader {
 
   /** Inline content to go into `within`, a text block or the text blocks inside it. */
   inline(source: string, within: PMNode): PMNode[] {
-    const holders = new Set(textBlocksIn({ node: within, pos: 0 }).map(({ node }) => node.type))
+    const holders = new Set(textBlocksIn(within).map(({ block }) => block.type))
     return this.inlineFrom(this.parse(source), {
       trim: false,
       existing: within.textContent,
@@ -138,9 +139,8 @@ export class XmlReader {
     try {
       root = this.parser.parseFromString(`<root>${source}</root>`, "text/xml").documentElement
     } catch (error) {
-      throw new Refusal(
-        `content is not valid XML: ${(error instanceof Error ? error.message : String(error)).split("\n", 1)[0]?.trim()}`,
-      )
+      const message = error instanceof Error ? error.message : String(error)
+      throw new Refusal(`content is not valid XML: ${message.split("\n", 1)[0]?.trim()}`)
     }
     if (!root || root.nodeName !== "root" || root.getElementsByTagName("parsererror").length > 0) {
       throw new Refusal("content is not valid XML")
@@ -162,29 +162,14 @@ export class XmlReader {
       ...visibleDefaults(type),
       ...this.attributes(written, type, current.attrs),
     }
-    const kind = kindOf(type)
-    switch (kind) {
-      case "leaf":
-        refuseLeafContent(element)
-        return { kind, id, attrs }
-      case "text":
-        return {
-          kind,
-          id,
-          attrs,
-          inline: this.textBlockContent(element, type, current.textContent),
-        }
-      case "container": {
-        const where = `inside ${id} but outside a block; wrap it in a block`
-        const children = childElements(element, where).map((child): Rewrite | Keep | NewBlock => {
-          if (child.nodeName === "keep") return keepFrom(child)
-          return child.hasAttribute(ID_ATTRIBUTE)
-            ? this.rewriteFrom(child, doc, idList)
-            : { kind: "new", node: this.blockFrom(child) }
-        })
-        return { kind, id, attrs, children }
-      }
-    }
+    const where = `inside ${id} but outside a block; wrap it in a block`
+    const content = this.contentOf(element, type, current.textContent, where, (child) => {
+      if (child.nodeName === "keep") return keepFrom(child)
+      return child.hasAttribute(ID_ATTRIBUTE)
+        ? this.rewriteFrom(child, doc, idList)
+        : ({ kind: "new", node: this.blockFrom(child) } as const)
+    })
+    return { ...content, id, attrs }
   }
 
   private elementBlockType(element: XmlElement): NodeType {
@@ -193,8 +178,31 @@ export class XmlReader {
     return type
   }
 
-  private textBlockContent(element: XmlElement, type: NodeType, existing: string): PMNode[] {
-    return this.inlineFrom(element, { trim: type.whitespace !== "pre", existing, holders: [type] })
+  /** A block's content by its kind; `child` reads each child of a container. */
+  private contentOf<Child>(
+    element: XmlElement,
+    type: NodeType,
+    existing: string,
+    where: string,
+    child: (element: XmlElement) => Child,
+  ):
+    | { kind: "leaf" }
+    | { kind: "text"; inline: PMNode[] }
+    | { kind: "container"; children: Child[] } {
+    switch (kindOf(type)) {
+      case "leaf":
+        refuseLeafContent(element)
+        return { kind: "leaf" }
+      case "text": {
+        const trim = type.whitespace !== "pre"
+        return {
+          kind: "text",
+          inline: this.inlineFrom(element, { trim, existing, holders: [type] }),
+        }
+      }
+      case "container":
+        return { kind: "container", children: childElements(element, where).map(child) }
+    }
   }
 
   private inlineFrom(parent: XmlElement, { trim, existing, holders }: InlineOptions): PMNode[] {
@@ -262,9 +270,7 @@ export class XmlReader {
   }
 
   private blocksFrom(parent: XmlElement): PMNode[] {
-    return childElements(parent, "outside a block; wrap it in a block").map((child) =>
-      this.blockFrom(child),
-    )
+    return childElements(parent, OUTSIDE_A_BLOCK).map((child) => this.blockFrom(child))
   }
 
   private blockFrom(element: XmlElement): PMNode {
@@ -272,22 +278,16 @@ export class XmlReader {
       throw new Refusal(`new blocks are written without ids, but <${element.nodeName}> has one`)
     }
     const type = this.elementBlockType(element)
-    const content = (): PMNode[] => {
-      switch (kindOf(type)) {
-        case "leaf":
-          refuseLeafContent(element)
-          return []
-        case "text":
-          return this.textBlockContent(element, type, "")
-        case "container":
-          return this.blocksFrom(element)
-      }
-    }
     const attrs = {
       ...this.newBlockAttrs(type),
       ...this.attributes(Array.from(element.attributes), type),
     }
-    return this.createNode(type, attrs, content())
+    const content = this.contentOf(element, type, "", OUTSIDE_A_BLOCK, (child) =>
+      this.blockFrom(child),
+    )
+    const nodes =
+      content.kind === "leaf" ? [] : content.kind === "text" ? content.inline : content.children
+    return this.createNode(type, attrs, nodes)
   }
 
   private createNode(

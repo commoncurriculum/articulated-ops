@@ -1,5 +1,7 @@
 import { type Fragment, Mark, type Node as PMNode } from "prosemirror-model"
 
+import { GRAPHEMES } from "./text"
+
 const WORD = /[\p{L}\p{N}_']/u
 
 interface InlineDiff {
@@ -33,8 +35,6 @@ export function diffInline(
     after: oldUnits[end],
   }
 }
-
-const GRAPHEMES = new Intl.Segmenter(undefined, { granularity: "grapheme" })
 
 /** Each character (grapheme) of text as its own node, and each inline node. */
 function units(content: Fragment): PMNode[] {

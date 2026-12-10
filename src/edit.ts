@@ -15,7 +15,7 @@ import { attrSpecs, refuseUnknownAttrs } from "./attrs"
 import { locateBlock, type Located } from "./ids"
 import { kindOf } from "./kind"
 import { Refusal } from "./refusal"
-import { inlineText, plainText, textBlocksIn } from "./text"
+import { graphemeBoundaries, inlineText, plainText, textBlocksIn } from "./text"
 import { diffInline } from "./word-diff"
 
 /** A node to rewrite in place, by its id; an attr left out of `attrs` keeps its value. */
@@ -37,7 +37,7 @@ export type Keep = { kind: "keep"; id: string }
 export type NewBlock = { kind: "new"; node: PMNode }
 
 export type Op =
-  /** The found text, or the whole block's, becomes `content`; plain text keeps its marks. */
+  /** The found text, or the whole block's, becomes `content`; content all plain text keeps the marks there. */
   | { op: "replace"; in: string; find: string; nth?: number; content: readonly PMNode[] }
   | { op: "replace"; in: string; find?: undefined; nth?: undefined; content: readonly PMNode[] }
   /** Adds `mark` to the found text, or removes the marks of a type from it. */
@@ -104,13 +104,11 @@ class Editing {
   }
 
   private replaceOp({ in: within, find, nth, content }: Extract<Op, { op: "replace" }>) {
-    const marks = content.every((node) => node.isText && node.marks.length === 0)
-      ? "inherit"
-      : "as-written"
+    const inherit = content.every((node) => node.isText && node.marks.length === 0)
     const { block, start, end } =
       find !== undefined ? this.find(within, find, nth) : this.whole(within)
     this.mustChange("the text already reads that", () =>
-      this.replaceInline(block, start, end, content, marks),
+      this.replaceInline(block, start, end, content, inherit),
     )
   }
 
@@ -217,7 +215,7 @@ class Editing {
     }
     this.setChangedAttrs(located, rewrite.attrs)
     if (rewrite.kind === "text") {
-      this.replaceInline(located, 0, node.content.size, rewrite.inline, "as-written")
+      this.replaceInline(located, 0, node.content.size, rewrite.inline, false)
     } else if (rewrite.kind === "container") {
       this.rewriteChildren(rewrite.id, rewrite.children, located)
     }
@@ -274,18 +272,17 @@ class Editing {
     start: number,
     end: number,
     inline: readonly PMNode[],
-    marks: "inherit" | "as-written",
+    inheritMarks: boolean,
   ): void {
     const diff = diffInline(block.node.content.cut(start, end), Fragment.from(inline), {
-      compareMarks: marks === "as-written",
+      compareMarks: !inheritMarks,
     })
     if (!diff) return
 
     const at = block.pos + 1 + start
     const inherited =
       diff.replaced.length > 0 ? commonMarks(diff.replaced) : insertedMarks(diff.before, diff.after)
-    const middle =
-      marks === "inherit" ? diff.middle.map((unit) => unit.mark(inherited)) : diff.middle
+    const middle = inheritMarks ? diff.middle.map((unit) => unit.mark(inherited)) : diff.middle
     this.replace(
       at + diff.from,
       at + diff.to,
@@ -315,10 +312,14 @@ class Editing {
 
   private findAll(scope: Located, text: string): Hit[] {
     const hits: Hit[] = []
-    for (const block of textBlocksIn(scope)) {
-      const { text: plain, offsets } = inlineText(block.node.content)
-      for (let i = plain.indexOf(text); i >= 0; i = plain.indexOf(text, i + text.length)) {
+    for (const { block: node, offset } of textBlocksIn(scope.node)) {
+      const block = { node, pos: scope.pos + offset }
+      const { text: plain, offsets } = inlineText(node.content)
+      const boundaries = graphemeBoundaries(plain)
+      for (let i = plain.indexOf(text); i >= 0; i = plain.indexOf(text, i + 1)) {
+        if (!boundaries.has(i) || !boundaries.has(i + text.length)) continue
         hits.push({ block, start: offsets[i]!, end: offsets[i + text.length]! })
+        i += text.length - 1
       }
     }
     return hits
@@ -349,14 +350,14 @@ class Editing {
     if (kindOf(node.type) !== "container") {
       throw new Refusal(`${id} holds no blocks; use before or after`)
     }
-    if (at === "end") return pos + node.nodeSize - 1
-    // The first place the blocks fit, so a container's required first child stays first.
-    let offset = 0
-    for (let index = 0; index < node.childCount; index++) {
-      if (node.canReplace(index, index, nodes)) return pos + 1 + offset
-      offset += node.child(index).nodeSize
-    }
-    return pos + 1 + offset
+    // The first place from that end where the blocks fit, so a required first or last child stays put.
+    const offsets: number[] = []
+    node.forEach((_child, offset) => offsets.push(offset))
+    offsets.push(node.content.size)
+    const indexes = offsets.map((_offset, index) => index)
+    if (at === "end") indexes.reverse()
+    const fits = indexes.find((index) => node.canReplace(index, index, nodes))
+    return pos + 1 + offsets[fits ?? (at === "end" ? node.childCount : 0)]!
   }
 
   /** One AttrStep per changed attr, so a concurrent edit to another attr still applies. */
