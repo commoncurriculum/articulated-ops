@@ -305,11 +305,14 @@ class Editing {
     if (!diff) return
 
     const at = block.pos + 1 + start
-    const inherited =
-      diff.replaced.length > 0
-        ? commonMarks(diff.replaced)
-        : insertedMarks(diff.before ?? diff.after, block.node.resolve(start + diff.from))
-    const middle = inheritMarks ? diff.middle.map((unit) => unit.mark(inherited)) : diff.middle
+    let middle = diff.middle
+    if (inheritMarks) {
+      const inherited =
+        diff.replaced.length > 0
+          ? commonMarks(diff.replaced)
+          : insertedMarks(diff.before ?? diff.after, block.node.resolve(start + diff.from))
+      middle = middle.map((unit) => unit.mark(inherited))
+    }
     this.replace(
       at + diff.from,
       at + diff.to,

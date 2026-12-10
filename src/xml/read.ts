@@ -212,7 +212,7 @@ export class XmlReader {
   private inlineFrom(parent: XmlElement, { trim, existing, holders }: InlineOptions): PMNode[] {
     const nodes = this.inlineChildren(parent, [])
     if (trim) this.trimLineBreaks(nodes, existing)
-    const placeholder = nodes.some((node) => node.isText && node.text!.includes(OBJECT_CHARACTER))
+    const placeholder = nodes.some((node) => node.textContent.includes(OBJECT_CHARACTER))
     if (placeholder && !existing.includes(OBJECT_CHARACTER)) {
       throw new Refusal(
         `${OBJECT_CHARACTER} stands for an inline node only in a find; write the node as its element`,

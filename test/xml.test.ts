@@ -493,6 +493,9 @@ describe("attrs", () => {
     expect(refused(() => reader.inline(`Hi ${placeholder} there`, paragraph()))).toBe(
       `${placeholder} stands for an inline node only in a find; write the node as its element`,
     )
+    expect(refused(() => reader.inline(`<footnote>x${placeholder}</footnote>`, paragraph()))).toBe(
+      `${placeholder} stands for an inline node only in a find; write the node as its element`,
+    )
     const holding = paragraph(text(`a ${placeholder}`))
     expect(reader.inline(`b ${placeholder}`, holding)[0]!.text).toBe(`b ${placeholder}`)
   })
