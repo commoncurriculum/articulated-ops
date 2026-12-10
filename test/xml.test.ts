@@ -1,5 +1,5 @@
 import { IdList } from "articulated"
-import { Schema } from "prosemirror-model"
+import { type Node as PMNode, Schema } from "prosemirror-model"
 import { describe, expect, it } from "vitest"
 import * as z from "zod"
 
@@ -627,6 +627,29 @@ describe("attrs", () => {
       )
       const tr = edit(one, ids, { op: "rewrite", nodes: [node!] })
       expect(tr.doc.child(0).child(1).toJSON()).toEqual(paragraph(...to!).toJSON())
+    }
+  })
+
+  it("puts a block's own edge whitespace back once, with its own marks", () => {
+    const cases: [PMNode[], string, PMNode][] = [
+      [[text("  ")], "\n      new text\n    ", paragraph(text("new text"))],
+      [[text("\n")], "\n  x\n  ", paragraph(text("x"))],
+      [[text(" "), text(" ", ["bold"])], "\n      x\n    ", paragraph(text("x"))],
+      [[text("  ")], "\n<bold>x</bold>\n", paragraph(text("x", ["bold"]))],
+      [
+        [text("  "), text("foo", ["bold"])],
+        "\n<bold>foo</bold>\n",
+        paragraph(text("  "), text("foo", ["bold"])),
+      ],
+      [[text("  ", ["bold"]), text("foo")], "\nfoo", paragraph(text("  ", ["bold"]), text("foo"))],
+      [[text("foo"), text("  ", ["bold"])], "foo\n", paragraph(text("foo"), text("  ", ["bold"]))],
+    ]
+    for (const [content, written, expected] of cases) {
+      const { doc: one, idList: ids } = docWithIds(section("Card", paragraph(...content)))
+      const [id] = idsOf(one, ids, "paragraph")
+      const nodes = reader.rewrite(`<paragraph id="${id}">${written}</paragraph>`, one, ids)
+      const tr = edit(one, ids, { op: "rewrite", nodes })
+      expect(tr.doc.child(0).child(1).toJSON()).toEqual(expected.toJSON())
     }
   })
 

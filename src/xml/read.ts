@@ -230,36 +230,12 @@ export class XmlReader {
   private trimLineBreaks(nodes: PMNode[], existing: Fragment): PMNode[] {
     const whole = blankKeepingOwn(nodes, existing)
     if (whole) return whole
-    const led = this.trimEdge(nodes, false, edgeRun(existing.content, false).run)
-    return this.trimEdge(led, true, edgeRun(existing.content, true).run)
-  }
-
-  private trimEdge(nodes: readonly PMNode[], atEnd: boolean, own: string): PMNode[] {
-    const { run, spans } = edgeRun(nodes, atEnd)
-    if (!run.includes("\n") || (atEnd ? own.endsWith(run) : own.startsWith(run)))
-      return nodes.slice()
-    // Drops pretty-printing from the outside in, so whitespace kept keeps the marks it's written with.
-    const outside = atEnd ? run.startsWith(own) : run.endsWith(own)
-    let drop = outside ? run.length - own.length : run.length
-    const texts = nodes.map((node) => node.text)
-    spans.forEach((span, k) => {
-      const i = atEnd ? nodes.length - 1 - k : k
-      const cut = Math.min(drop, span)
-      drop -= cut
-      const text = texts[i]!
-      texts[i] = atEnd ? text.slice(0, text.length - cut) : text.slice(cut)
-    })
-    if (!outside) {
-      const inner = atEnd ? nodes.length - spans.length : spans.length - 1
-      texts[inner] = atEnd ? texts[inner] + own : own + texts[inner]
-    }
-    return nodes.flatMap((node, i) =>
-      !node.isText || texts[i] === node.text
-        ? [node]
-        : texts[i] === ""
-          ? []
-          : [this.schema.text(texts[i]!, node.marks)],
-    )
+    // An edge run is only text, so its length is also its size as a fragment.
+    const lead = edgeRun(existing.content, false).length
+    const blank = lead === existing.size
+    const tail = blank ? 0 : edgeRun(existing.content, true).length
+    const led = trimEdge(Fragment.from(nodes), false, existing.cut(0, blank ? 0 : lead))
+    return trimEdge(led, true, existing.cut(existing.size - tail)).content.slice()
   }
 
   /** Text as written; `inlineFrom` decides what its line breaks mean. */
@@ -410,18 +386,33 @@ function refuseLeafContent(element: XmlElement): void {
 }
 
 /** The whitespace at one edge of `nodes`, across text nodes, and how much of it each node holds. */
-function edgeRun(nodes: readonly PMNode[], atEnd: boolean): { run: string; spans: number[] } {
+function edgeRun(nodes: readonly PMNode[], atEnd: boolean): string {
   let run = ""
-  const spans: number[] = []
   for (let k = 0; k < nodes.length; k++) {
     const node = nodes[atEnd ? nodes.length - 1 - k : k]!
     if (!node.isText) break
     const piece = (atEnd ? TRAILING_SPACE : LEADING_SPACE).exec(node.text!)![0]
     run = atEnd ? piece + run : run + piece
-    spans.push(piece.length)
     if (piece.length < node.text!.length) break
   }
-  return { run, spans }
+  return run
+}
+
+/**
+ * Drops pretty-printing from the outside in, so whitespace kept keeps the marks it's written with;
+ * where the written run doesn't end in the block's own, puts the block's own back in its place.
+ */
+function trimEdge(content: Fragment, atEnd: boolean, own: Fragment): Fragment {
+  const run = edgeRun(content.content, atEnd)
+  const ownText = own.textBetween(0, own.size)
+  if (!run.includes("\n") || (atEnd ? ownText.endsWith(run) : ownText.startsWith(run))) {
+    return content
+  }
+  const outside = atEnd ? run.startsWith(ownText) : run.endsWith(ownText)
+  const drop = outside ? run.length - ownText.length : run.length
+  const kept = atEnd ? content.cut(0, content.size - drop) : content.cut(drop)
+  if (outside) return kept
+  return atEnd ? kept.append(own) : own.append(kept)
 }
 
 /**
