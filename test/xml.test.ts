@@ -513,6 +513,21 @@ describe("attrs", () => {
     expect(edit(one, ids, { op: "rewrite", nodes }).steps).toEqual([])
   })
 
+  it("doesn't take a line break beside an inline node for the block's edge", () => {
+    const mention = schema.nodes.mention.create({ name: "Ada" })
+    const { doc: one, idList: ids } = docWithIds(
+      section("Card", paragraph(text("foo\n"), mention), paragraph(mention, text("\nbar"))),
+    )
+    const [tail, lead] = idsOf(one, ids, "paragraph")
+    const nodes = reader.rewrite(
+      `<paragraph id="${tail}">\n  foo\n<mention name="Ada"/>\n  </paragraph>` +
+        `<paragraph id="${lead}">\n<mention name="Ada"/>\nbar\n</paragraph>`,
+      one,
+      ids,
+    )
+    expect(edit(one, ids, { op: "rewrite", nodes }).steps).toEqual([])
+  })
+
   it("refuses <text>, which is written as text", () => {
     expect(refused(() => reader.inline("a<text/>b", paragraph()))).toBe(
       "<text> is not a mark or an inline node",

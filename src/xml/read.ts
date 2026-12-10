@@ -48,8 +48,8 @@ export interface XmlReaderOptions {
 interface InlineOptions {
   /** Drop line breaks at the ends, with the spaces around them: pretty-printing, not text. */
   trim: boolean
-  /** The text already there, whose own edge line breaks and `<tag>`-like text are kept. */
-  existing: string
+  /** The content already there, whose own edge line breaks and `<tag>`-like text are kept. */
+  existing: Fragment
   /** The text blocks the content goes into, whose marks and inline nodes it may hold. */
   holders: readonly NodeType[]
 }
@@ -78,7 +78,7 @@ export class XmlReader {
     const holders = new Set(textBlocksIn(within).map(({ block }) => block.type))
     return this.inlineFrom(this.parse(source), {
       trim: false,
-      existing: within.textContent,
+      existing: within.content,
       holders: [...holders],
     })
   }
@@ -167,7 +167,7 @@ export class XmlReader {
       ...this.attributes(written, type, current.attrs),
     }
     const where = `inside ${id} but outside a block; wrap it in a block`
-    const content = this.contentOf(element, type, current.textContent, where, (child) => {
+    const content = this.contentOf(element, type, current.content, where, (child) => {
       if (child.nodeName === "keep") return keepFrom(child)
       return child.hasAttribute(ID_ATTRIBUTE)
         ? this.rewriteFrom(child, doc, idList)
@@ -186,7 +186,7 @@ export class XmlReader {
   private contentOf<Child>(
     element: XmlElement,
     type: NodeType,
-    existing: string,
+    existing: Fragment,
     where: string,
     child: (element: XmlElement) => Child,
   ):
@@ -211,14 +211,16 @@ export class XmlReader {
 
   private inlineFrom(parent: XmlElement, { trim, existing, holders }: InlineOptions): PMNode[] {
     const nodes = this.inlineChildren(parent, [])
-    if (trim) this.trimLineBreaks(nodes, existing)
+    // An inline node stands in `plain` as the placeholder, so whitespace beside it isn't at an edge.
+    if (trim) this.trimLineBreaks(nodes, plainText(existing))
+    const text = existing.textBetween(0, existing.size)
     const placeholder = nodes.some((node) => node.textContent.includes(OBJECT_CHARACTER))
-    if (placeholder && !existing.includes(OBJECT_CHARACTER)) {
+    if (placeholder && !text.includes(OBJECT_CHARACTER)) {
       throw new Refusal(
         `${OBJECT_CHARACTER} stands for an inline node only in a find; write the node as its element`,
       )
     }
-    this.refuseEscapedTags(nodes, existing, holders)
+    this.refuseEscapedTags(nodes, text, holders)
     return nodes
   }
 
@@ -301,7 +303,7 @@ export class XmlReader {
       ...this.newBlockAttrs(type),
       ...this.attributes(Array.from(element.attributes), type),
     }
-    const content = this.contentOf(element, type, "", OUTSIDE_A_BLOCK, (child) =>
+    const content = this.contentOf(element, type, Fragment.empty, OUTSIDE_A_BLOCK, (child) =>
       this.blockFrom(child),
     )
     const nodes =
