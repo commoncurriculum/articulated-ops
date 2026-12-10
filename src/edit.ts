@@ -404,7 +404,7 @@ class Editing {
     refuseUnknownAttrs(type, Object.keys(attrs))
     const mapped = this.tr.mapping.map(pos, 1)
     const $pos = this.tr.doc.resolve(mapped)
-    const node = this.tr.doc.nodeAt(mapped)!
+    const node = $pos.nodeAfter!
     if (!$pos.parent.canReplaceWith($pos.index(), $pos.index() + 1, type)) {
       throw new Refusal(`${id} can't become a <${type.name}> inside a <${$pos.parent.type.name}>`)
     }
@@ -429,8 +429,15 @@ class Editing {
   }
 
   private apply(step: Step, what: string): void {
-    const result = this.tr.maybeStep(step)
-    if (result.failed) throw new Refusal(`can't ${what}: ${result.failed}`)
+    let failed: string | null
+    try {
+      failed = this.tr.maybeStep(step).failed
+    } catch (error) {
+      // An attr its `validate` refuses.
+      if (!(error instanceof RangeError)) throw error
+      failed = error.message
+    }
+    if (failed) throw new Refusal(`can't ${what}: ${failed}`)
   }
 
   private mustChange(unchanged: string, make: () => void): void {

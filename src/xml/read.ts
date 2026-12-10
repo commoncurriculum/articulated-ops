@@ -302,11 +302,15 @@ export class XmlReader {
     marks: readonly Mark[] = [],
   ): PMNode {
     refuseMissingAttrs(type, attrs)
+    const fragment = Fragment.from(content)
+    if (!type.validContent(fragment)) {
+      throw new Refusal(`<${type.name}> cannot hold that content`)
+    }
     try {
-      return type.createChecked(attrs, content, marks)
+      return type.create(attrs, fragment, marks)
     } catch (error) {
       if (!(error instanceof RangeError)) throw error
-      throw new Refusal(`<${type.name}> cannot hold that content: ${error.message}`)
+      throw new Refusal(`<${type.name}> can't have those attributes: ${error.message}`)
     }
   }
 

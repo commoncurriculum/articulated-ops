@@ -428,6 +428,31 @@ describe("attrs", () => {
     expect(block!.attrs).toEqual({ constructor: "x" })
   })
 
+  it("refuses an attr a zod field takes but its validate doesn't", () => {
+    const sized = new Schema({
+      nodes: {
+        doc: { content: "p+" },
+        p: { content: "text*", attrs: { size: { default: 1, validate: "number" } } },
+        text: {},
+      },
+    })
+    const sizedReader = new XmlReader({
+      schema: sized,
+      parser,
+      attrSchemas: { p: z.object({ size: z.union([z.number(), z.string()]) }) },
+    })
+    expect(refused(() => sizedReader.blocks('<p size="big">a</p>'))).toContain(
+      "<p> can't have those attributes",
+    )
+    const one = sized.nodes.doc.create(null, sized.nodes.p.create(null, sized.text("a")))
+    const ids = IdList.new().insertAfter(null, { bunchId: "s", counter: 0 }, one.content.size)
+    const id = toXml(one, ids).match(/<p id="([^"]+)"/)![1]
+    const nodes = sizedReader.rewrite(`<p id="${id}" size="big">a</p>`, one, ids)
+    expect(refused(() => edit(one, ids, { op: "rewrite", nodes }))).toContain(
+      "can't set size on <p>",
+    )
+  })
+
   it("takes a needed attr from newBlockAttrs", () => {
     expect(reader.blocks("<stamp/>")[0]!.attrs).toEqual({ serial: "fresh" })
   })
