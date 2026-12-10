@@ -24,6 +24,7 @@ export const schema = new Schema({
     pair: { content: "paragraph paragraph", group: "block" },
     code: { content: "text*", marks: "", group: "block" },
     divider: { group: "block" },
+    stamp: { group: "block", attrs: { serial: {} } },
     text: { group: "inline" },
     mention: {
       group: "inline",
@@ -36,7 +37,10 @@ export const schema = new Schema({
     bold: {},
     highlight: { attrs: { color: { default: "yellow" } } },
     comment: { attrs: { id: {} } },
-    link: { attrs: { href: {} }, inclusive: false },
+    link: {
+      attrs: { href: { validate: "string" }, title: { default: null, validate: "string|null" } },
+      inclusive: false,
+    },
   },
 })
 
@@ -54,7 +58,8 @@ export const reader = new XmlReader({
   schema,
   parser,
   attrSchemas: { section: OwnerSchema },
-  newBlockAttrs: (type) => (type.name === "section" ? { id: "new" } : {}),
+  newBlockAttrs: (type) =>
+    type.name === "section" ? { id: "new" } : type.name === "stamp" ? { serial: "fresh" } : {},
 })
 
 export const text = (value: string, marks: string[] = []) =>

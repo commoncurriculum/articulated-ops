@@ -70,27 +70,42 @@ export function readAttributes(
 ): Attrs {
   const specs = visibleSpecs(type)
   const attrs: Record<string, unknown> = {}
-  const written = Array.from(attributes)
-  if (!current) {
-    for (const [name, spec] of Object.entries(specs)) {
-      if (
-        !Object.hasOwn(spec, "default") &&
-        !written.some((attribute) => attribute.name === name)
-      ) {
-        throw new Refusal(`<${type.name}> needs the attribute "${name}"`)
-      }
-    }
-  }
-  for (const { name, value } of written) {
+  for (const { name, value } of attributes) {
     refuseUnknownAttrs(type, [name], specs)
-    const sample = current && Object.hasOwn(current, name) ? current[name] : specs[name]?.default
+    const spec = specs[name]!
+    const sample = current && Object.hasOwn(current, name) ? current[name] : spec.default
     const readings = [...parsedJson(value), value]
     const field = fields[name]
-    attrs[name] = field
-      ? checked(field, readings, type.name, name, value)
-      : typedLike(sample, readings, type.name, name, value)
+    if (field) attrs[name] = checked(field, readings, type.name, name, value)
+    else if (spec.validate !== undefined) {
+      attrs[name] = validated(spec.validate, readings, type.name, name, value)
+    } else attrs[name] = typedLike(sample, readings, type.name, name, value)
   }
   return attrs
+}
+
+/** The first reading ProseMirror's `validate` takes, as a zod field picks one. */
+function validated(
+  validate: string | ((value: unknown) => void),
+  readings: unknown[],
+  owner: string,
+  name: string,
+  written: string,
+): unknown {
+  const passes = (value: unknown) => {
+    if (typeof validate === "string") {
+      return validate.split("|").includes(value === null ? "null" : typeof value)
+    }
+    try {
+      validate(value)
+      return true
+    } catch {
+      return false
+    }
+  }
+  const reading = readings.find(passes)
+  if (reading === undefined) throw new Refusal(`${owner} ${name} can't be "${written}"`)
+  return reading
 }
 
 /** The value as JSON, if it is JSON, in a list so a reading that isn't one is left out. */

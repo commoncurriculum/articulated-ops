@@ -390,6 +390,10 @@ describe("delete", () => {
     expect(tr.doc.child(0).attrs.id).toBe("Practice")
   })
 
+  it("refuses a delete of no blocks", () => {
+    expect(refusal(doc, idList, { op: "delete", ids: [] })).toBe("delete names no blocks")
+  })
+
   it("refuses a delete that would leave a block invalid", () => {
     expect(refusal(doc, idList, { op: "delete", ids: [warmUpTitle] })).toContain("can't delete")
   })

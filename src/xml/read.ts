@@ -9,6 +9,7 @@ import {
   type Schema,
 } from "prosemirror-model"
 
+import { refuseMissingAttrs } from "../attrs"
 import type { Keep, Rewrite } from "../edit"
 import { locateBlock } from "../ids"
 import { kindOf } from "../kind"
@@ -253,6 +254,7 @@ export class XmlReader {
       const markType = this.schema.marks[child.nodeName]
       if (markType) {
         const attrs = this.attributes(Array.from(child.attributes), markType)
+        refuseMissingAttrs(markType, attrs)
         nodes.push(...this.inlineChildren(child, markType.create(attrs).addToSet(marks)))
         continue
       }
@@ -296,6 +298,7 @@ export class XmlReader {
     content: PMNode[],
     marks: readonly Mark[] = [],
   ): PMNode {
+    refuseMissingAttrs(type, attrs)
     try {
       return type.createChecked(attrs, content, marks)
     } catch (error) {

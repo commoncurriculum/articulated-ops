@@ -164,6 +164,7 @@ class Editing {
   }
 
   private deleteOp({ ids }: Extract<Op, { op: "delete" }>) {
+    if (ids.length === 0) throw new Refusal("delete names no blocks")
     const located = uniqBy(
       ids.map((id) => this.locate(id)),
       "pos",

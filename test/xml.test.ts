@@ -413,4 +413,15 @@ describe("attrs", () => {
     )
     expect(refused(() => reader.find("<link>hi</link>"))).toBe('<link> needs the attribute "href"')
   })
+
+  it("takes a needed attr from newBlockAttrs", () => {
+    expect(reader.blocks("<stamp/>")[0]!.attrs).toEqual({ serial: "fresh" })
+  })
+
+  it("reads an attr with a validate spec as the first reading it takes", () => {
+    const [block] = reader.blocks('<paragraph><link href="404" title="2024">x</link></paragraph>')
+    expect(block!.firstChild!.marks[0]!.attrs).toEqual({ href: "404", title: "2024" })
+    const [nulled] = reader.blocks('<paragraph><link href="[1]" title="null">x</link></paragraph>')
+    expect(nulled!.firstChild!.marks[0]!.attrs).toEqual({ href: "[1]", title: null })
+  })
 })

@@ -33,7 +33,10 @@ gets a new id.
 ProseMirror JSON, and reads the nodes an op takes back from XML. The XML is the JSON one for one:
 each element is a node named by its type, each block carries its id, attrs left at their default
 are left out, and an attr that isn't text, or is text that would read as JSON, is written as its
-JSON (`owner='{"id":"o1"}'`, `code='"42"'`), so each attr reads back as itself. Text
+JSON (`owner='{"id":"o1"}'`, `code='"42"'`), so each attr reads back as itself. Reading back,
+an attr takes the first of its JSON and its text that its zod schema or ProseMirror `validate`
+accepts, else the one with its current value's type, or for a new node or mark its default's, so
+give such an attr a `validate` if its values aren't always its default's type. Text
 in a block that isn't `whitespace: "pre"` may be pretty-printed: line breaks at its ends are
 dropped when read, unless the block already has them there.
 
