@@ -10,9 +10,15 @@ import {
   type ResolvedPos,
   Slice,
 } from "prosemirror-model"
-import { ReplaceAroundStep, ReplaceStep, type Step, Transform } from "prosemirror-transform"
+import {
+  AttrStep,
+  ReplaceAroundStep,
+  ReplaceStep,
+  type Step,
+  Transform,
+} from "prosemirror-transform"
 
-import { attrSpecs, refuseUnknownAttrs } from "./attrs"
+import { attrSpecs, refuseMissingAttrs, refuseUnknownAttrs } from "./attrs"
 import { locateBlock, type Located } from "./ids"
 import { kindOf } from "./kind"
 import { Refusal } from "./refusal"
@@ -53,7 +59,7 @@ export type Op =
       content: readonly PMNode[]
     }
   | { op: "delete"; ids: readonly string[] }
-  /** Ends the block holding `before` there, and starts `into` with the blocks from `before` on. */
+  /** Ends the block holding `before` there, and moves the blocks from `before` on to the end of `into`. */
   | { op: "split"; before: string; into: PMNode }
   | { op: "join"; first: string; second: string; separator?: string }
   /** Each node keeps its id; only the text and attrs that differ change. Nodes can't move. */
@@ -132,13 +138,10 @@ class Editing {
       throw new Refusal(`<${block.node.type.name}> can't hold <${type.name}>`)
     }
     const unchanged = `"${op.find}" ${op.action === "add" ? "already has" : "has no"} <${type.name}>`
-    this.mustChange(unchanged, () =>
-      this.change(`${op.action} <${type.name}>`, () =>
-        op.action === "add"
-          ? this.tr.addMark(from, to, op.mark)
-          : this.tr.removeMark(from, to, type),
-      ),
-    )
+    this.mustChange(unchanged, () => {
+      if (op.action === "add") this.tr.addMark(from, to, op.mark)
+      else this.tr.removeMark(from, to, type)
+    })
   }
 
   private setOp({ blocks }: Extract<Op, { op: "set" }>) {
@@ -388,8 +391,9 @@ class Editing {
     refuseUnknownAttrs(node.type, Object.keys(attrs))
     for (const [name, value] of Object.entries(attrs)) {
       if (!isEqual(node.attrs[name], value)) {
-        this.change(`set ${name} on <${node.type.name}>`, () =>
-          this.tr.setNodeAttribute(this.tr.mapping.map(pos, 1), name, value),
+        this.apply(
+          new AttrStep(this.tr.mapping.map(pos, 1), name, value),
+          `set ${name} on <${node.type.name}>`,
         )
       }
     }
@@ -407,7 +411,14 @@ class Editing {
     if (!type.validContent(node.content)) {
       throw new Refusal(`${id} can't become a <${type.name}>, which can't hold its content`)
     }
-    this.change(`make ${id} a <${type.name}>`, () => this.tr.setNodeMarkup(mapped, type, attrs))
+    refuseMissingAttrs(type, attrs)
+    try {
+      this.tr.setNodeMarkup(mapped, type, attrs)
+    } catch (error) {
+      // An attr its `validate` refuses.
+      if (!(error instanceof RangeError)) throw error
+      throw new Refusal(`can't make ${id} a <${type.name}>: ${error.message}`)
+    }
   }
 
   /** An insert (`from` = `to`) lands before content earlier steps put at the same place. */
@@ -422,20 +433,10 @@ class Editing {
     if (result.failed) throw new Refusal(`can't ${what}: ${result.failed}`)
   }
 
-  /** ProseMirror throws a RangeError for a change it can't make. */
   private mustChange(unchanged: string, make: () => void): void {
     const before = this.tr.steps.length
     make()
     if (this.tr.steps.length === before) throw new Refusal(unchanged)
-  }
-
-  private change(what: string, make: () => unknown): void {
-    try {
-      make()
-    } catch (error) {
-      if (!(error instanceof RangeError)) throw error
-      throw new Refusal(`can't ${what}: ${error.message}`)
-    }
   }
 }
 

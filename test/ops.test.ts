@@ -258,6 +258,14 @@ describe("set", () => {
         blocks: [{ id: share, type: schema.nodes.divider, attrs: {} }],
       }),
     ).toBe(`${share} can't become a <divider>, which can't hold its content`)
+    const { doc: empty, idList: emptyIds } = docWithIds(section("Card", paragraph()))
+    const [blank] = idsOf(empty, emptyIds, "paragraph")
+    expect(
+      refusal(empty, emptyIds, {
+        op: "set",
+        blocks: [{ id: blank!, type: schema.nodes.stamp, attrs: {} }],
+      }),
+    ).toBe('<stamp> needs the attribute "serial"')
     expect(
       refusal(doc, idList, {
         op: "set",
