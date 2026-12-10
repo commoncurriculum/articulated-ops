@@ -45,14 +45,24 @@ export const schema = new Schema({
   },
 })
 
-export const OwnerSchema = z.object({
-  owner: z.object({ id: z.string(), since: z.number().optional() }).nullable().default(null),
-})
+export const attrSchemas = {
+  section: z.object({
+    color: z.string().nullable().default(null),
+    owner: z.object({ id: z.string(), since: z.number().optional() }).nullable().default(null),
+  }),
+  title: z.object({ level: z.number().int() }),
+  paragraph: z.object({ tags: z.array(z.string()) }),
+  heading: z.object({ level: z.number().int() }),
+  stamp: z.object({ serial: z.string() }),
+  mention: z.object({ id: z.string().nullable(), name: z.string() }),
+  highlight: z.object({ color: z.string() }),
+  comment: z.object({ id: z.string() }),
+  link: z.object({ href: z.string(), title: z.string().nullable().default(null) }),
+}
 
 export const xml = new Xml({
   schema,
-  attrSchemas: { section: OwnerSchema },
-  attrFormats: { section: { owner: "json" } },
+  attrSchemas,
   newBlockAttrs: (type) =>
     type.name === "section" ? { id: "new" } : type.name === "stamp" ? { serial: "fresh" } : {},
 })
@@ -91,8 +101,8 @@ export function lessonDoc() {
 }
 
 /** The ids `xml.write` shows for each element named `tag`, in order. */
-export function idsOf(doc: PMNode, idList: IdList, tag: string): string[] {
-  return [...xml.write(doc, idList).matchAll(new RegExp(`<${tag} id="([^"]+)"`, "g"))].map(
+export function idsOf(doc: PMNode, idList: IdList, tag: string, reader = xml): string[] {
+  return [...reader.write(doc, idList).matchAll(new RegExp(`<${tag} id="([^"]+)"`, "g"))].map(
     (m) => m[1],
   )
 }

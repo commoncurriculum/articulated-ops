@@ -4,11 +4,21 @@ import { describe, expect, it } from "vitest"
 import * as z from "zod"
 
 import { edit } from "../src"
-import { toXml, Xml } from "../src/xml"
-import { docWithIds, idsOf, paragraph, refused, schema, section, title, xml } from "./support"
+import { type AttrSchema, Xml } from "../src/xml"
+import {
+  attrSchemas,
+  docWithIds,
+  idsOf,
+  paragraph,
+  refused,
+  schema,
+  section,
+  title,
+  xml,
+} from "./support"
 
-describe("attributes and Option B formats", () => {
-  it("reads text attrs verbatim and json attrs as JSON, checked by attrSchemas", () => {
+describe("attributes and Standard Schema contracts", () => {
+  it("reads text attrs verbatim and json attrs as JSON from Standard Schema", () => {
     expect(
       xml.attributes([{ name: "owner", value: '{"id":"x","since":4}' }], schema.nodes.section),
     ).toEqual({ owner: { id: "x", since: 4 } })
@@ -29,7 +39,8 @@ describe("attributes and Option B formats", () => {
     })
   })
 
-  it("infers json/text from defaults and validate, and honors attrFormats", () => {
+  it("derives text and json formats across primitives, nullables, enums, literals, objects, and $refs", () => {
+    const sharedObj = z.object({ a: z.string(), n: z.number() })
     const typed = new Schema({
       nodes: {
         doc: { content: "figure*" },
@@ -37,12 +48,14 @@ describe("attributes and Option B formats", () => {
           content: "inline*",
           attrs: {
             meta: { default: null },
-            width: { default: null, validate: "number|null" },
+            secondary: { default: null },
+            width: { default: null },
             tags: { default: [] },
             alt: {},
-            list: { default: null },
+            kind: { default: "diagram" },
             caption: { default: "" },
             flag: { default: false },
+            nothing: { default: null },
           },
         },
         text: { group: "inline" },
@@ -51,23 +64,45 @@ describe("attributes and Option B formats", () => {
     })
     const figureXml = new Xml({
       schema: typed,
-      attrFormats: { figure: { meta: "json", list: "json" } },
+      attrSchemas: {
+        figure: z.object({
+          meta: sharedObj.nullable(),
+          secondary: sharedObj.nullable(),
+          width: z.int().nullable(),
+          tags: z.array(z.string()),
+          alt: z.string(),
+          kind: z.enum(["diagram", "photo"]),
+          caption: z.literal("").or(z.string()),
+          flag: z.boolean(),
+          nothing: z.null(),
+        }),
+        mention: z.object({ name: z.string() }),
+      },
     })
+
     const figure = typed.nodes.figure.create(
       {
         meta: { a: "b", n: 2 },
+        secondary: { a: "c", n: 5 },
         width: 300,
         tags: ["007", "x"],
         alt: "42",
-        list: [],
+        kind: "photo",
         caption: "7",
         flag: true,
+        nothing: null,
       },
       [typed.text("use <paragraph> & <figure> here "), typed.nodes.mention.create({ name: "a>b" })],
     )
     const one = typed.nodes.doc.create(null, figure)
     const ids = IdList.new().insertAfter(null, { bunchId: "p", counter: 0 }, one.content.size)
-    const body = figureXml.write(one, ids).replace(/^<doc>|<\/doc>$/g, "")
+    const written = figureXml.write(one, ids)
+    expect(written).toContain('alt="42"')
+    expect(written).toContain('caption="7"')
+    expect(written).toContain('width="300"')
+    expect(written).toContain('flag="true"')
+
+    const body = written.replace(/^<doc>|<\/doc>$/g, "")
     const nodes = figureXml.rewrite(body, one, ids)
     expect(edit(one, ids, { op: "rewrite", nodes }).steps).toEqual([])
 
@@ -75,60 +110,111 @@ describe("attributes and Option B formats", () => {
     expect(made!.attrs).toMatchObject({ width: 300, alt: "42", caption: "7" })
   })
 
-  it("lets attrFormats override inferred defaults and reads null on non-null json attrs", () => {
-    const custom = new Schema({
+  it("fails fast at Xml construction when contracts are missing, invalid, or ambiguous", () => {
+    const simple = new Schema({
       nodes: {
         doc: { content: "box+" },
-        box: {
-          content: "text*",
-          attrs: {
-            code: { default: 2 },
-            payload: { default: "" },
-          },
-        },
+        box: { content: "text*", attrs: { id: { default: null }, count: { default: 0 } } },
+        plain: { content: "text*", attrs: { id: { default: null } } },
         text: {},
       },
     })
-    const customXml = new Xml({
-      schema: custom,
-      attrFormats: { box: { code: "text", payload: "json" } },
-    })
-    expect(
-      customXml.attributes(
-        [
-          { name: "code", value: "2" },
-          { name: "payload", value: '{"k":1}' },
-        ],
-        custom.nodes.box,
-      ),
-    ).toEqual({ code: "2", payload: { k: 1 } })
-    expect(
-      refused(() => customXml.attributes([{ name: "payload", value: "{bad" }], custom.nodes.box)),
-    ).toBe('box payload must be valid JSON, not "{bad"')
 
-    expect(xml.attributes([{ name: "level", value: "null" }], schema.nodes.heading)).toEqual({
-      level: null,
+    expect(() => new Xml({ schema: simple })).toThrow(
+      "missing attrSchema for <box> (attributes: count)",
+    )
+
+    // Blocks whose only attribute is `id` do not need an attrSchema because `id` comes from ElementId.
+    const idOnly = new Schema({
+      nodes: {
+        doc: { content: "plain+" },
+        plain: { content: "text*", attrs: { id: { default: null } } },
+        text: {},
+      },
     })
-    expect(xml.attributes([{ name: "tags", value: "null" }], schema.nodes.paragraph)).toEqual({
-      tags: null,
-    })
+    expect(() => new Xml({ schema: idOnly })).not.toThrow()
+
+    expect(
+      () => new Xml({ schema: simple, attrSchemas: { box: {} as unknown as AttrSchema } }),
+    ).toThrow("attrSchema for <box> must implement StandardSchemaV1 and StandardJSONSchemaV1")
+
+    expect(
+      () =>
+        new Xml({
+          schema: simple,
+          attrSchemas: { box: z.object({}) as unknown as AttrSchema },
+        }),
+    ).toThrow('attrSchema for <box> is missing attribute "count"')
+
+    expect(
+      () =>
+        new Xml({
+          schema: simple,
+          attrSchemas: { box: z.object({ count: z.unknown() }) },
+        }),
+    ).toThrow("<box>.count JSON Schema has no determinable type")
+
+    expect(
+      () =>
+        new Xml({
+          schema: simple,
+          attrSchemas: { box: z.object({ count: z.union([z.string(), z.number()]) }) },
+        }),
+    ).toThrow("<box>.count mixes string and non-string types, so its XML format is ambiguous")
   })
 
-  it("refuses unknown, invalid, or type-mismatched attrs across number, boolean, array, and object types", () => {
-    const typed = new Schema({
+  it("validates with Standard Schema constraints, error paths, and cross-field refinements", () => {
+    const crossField = new Schema({
       nodes: {
-        doc: { content: "box+" },
-        box: {
+        doc: { content: "range+" },
+        range: {
           content: "text*",
-          attrs: { flag: { default: false }, meta: { default: {} } },
+          attrs: { start: { default: 0 }, end: { default: 10 } },
         },
         text: {},
       },
     })
-    const typedXml = new Xml({ schema: typed })
-    const refusedAttrs = (attrs: [string, string][], type = schema.nodes.section, reader = xml) =>
+    const rangeSchema = z
+      .object({
+        start: z.number().int(),
+        end: z.number().int(),
+      })
+      .refine((attrs) => attrs.start <= attrs.end, "start must not exceed end")
+    const rangeXml = new Xml({ schema: crossField, attrSchemas: { range: rangeSchema } })
+
+    expect(refused(() => rangeXml.blocks('<range start="12" end="5">x</range>'))).toBe(
+      "range is invalid: start must not exceed end",
+    )
+    expect(
+      rangeXml.attributes([{ name: "end", value: "5" }], crossField.nodes.range, {
+        start: 0,
+        end: 10,
+      }),
+    ).toEqual({ end: 5 })
+    expect(
       refused(() =>
-        reader.attributes(
+        rangeXml.attributes([{ name: "end", value: "2" }], crossField.nodes.range, {
+          start: 5,
+          end: 10,
+        }),
+      ),
+    ).toBe("range is invalid: start must not exceed end")
+
+    const one = crossField.nodes.doc.create(
+      null,
+      crossField.nodes.range.create({ start: 2, end: 8 }, crossField.text("x")),
+    )
+    const ids = IdList.new().insertAfter(null, { bunchId: "r", counter: 0 }, one.content.size)
+    const [rangeId] = idsOf(one, ids, "range", rangeXml)
+    expect(
+      refused(() =>
+        rangeXml.rewrite(`<range id="${rangeId}" start="9" end="5">x</range>`, one, ids),
+      ),
+    ).toBe("range is invalid: start must not exceed end")
+
+    const refusedAttrs = (attrs: [string, string][], type = schema.nodes.section) =>
+      refused(() =>
+        xml.attributes(
           attrs.map(([name, value]) => ({ name, value })),
           type,
         ),
@@ -141,53 +227,119 @@ describe("attributes and Option B formats", () => {
     )
     expect(refusedAttrs([["owner", "{bad"]])).toBe('section owner must be valid JSON, not "{bad"')
     expect(refusedAttrs([["level", "high"]], schema.nodes.heading)).toBe(
-      'heading level is a number, not "high"',
+      'heading level must be valid JSON, not "high"',
     )
     expect(refusedAttrs([["level", '"high"']], schema.nodes.heading)).toBe(
-      'heading level is a number, not "\\"high\\""',
+      'heading level can\'t be "\\"high\\"": Invalid input: expected number, received string',
     )
     expect(refusedAttrs([["tags", "a"]], schema.nodes.paragraph)).toBe(
-      "paragraph tags is an array, written as JSON",
-    )
-    expect(refusedAttrs([["flag", "maybe"]], typed.nodes.box, typedXml)).toBe(
-      'box flag is true or false, not "maybe"',
-    )
-    expect(refusedAttrs([["flag", "123"]], typed.nodes.box, typedXml)).toBe(
-      'box flag is true or false, not "123"',
-    )
-    expect(refusedAttrs([["meta", "bad"]], typed.nodes.box, typedXml)).toBe(
-      "box meta is an object, written as JSON",
-    )
-    expect(refusedAttrs([["meta", "123"]], typed.nodes.box, typedXml)).toBe(
-      "box meta is an object, written as JSON",
+      'paragraph tags must be valid JSON, not "a"',
     )
   })
 
-  it("runs ProseMirror validate directly in attributes when no zod schema is configured", () => {
-    const validated = new Schema({
+  it("ignores unwritten required fields during partial xml.attributes checks without base", () => {
+    const strict = new Schema({
       nodes: {
-        doc: { content: "p+" },
-        p: {
+        doc: { content: "item+" },
+        item: {
           content: "text*",
-          attrs: {
-            even: {
-              default: 2,
-              validate: (value: unknown) => {
-                if (typeof value !== "number" || value % 2 !== 0) throw new Error("odd")
-              },
-            },
-          },
+          attrs: { id: { default: null }, label: { default: null }, priority: { default: 1 } },
         },
         text: {},
       },
     })
-    const valXml = new Xml({ schema: validated })
+    const strictXml = new Xml({
+      schema: strict,
+      attrSchemas: {
+        item: z.object({
+          id: z.string(),
+          label: z.string(),
+          priority: z.number().int(),
+        }),
+      },
+    })
+
+    expect(strictXml.attributes([{ name: "priority", value: "3" }], strict.nodes.item)).toEqual({
+      priority: 3,
+    })
     expect(
-      refused(() => valXml.attributes([{ name: "even", value: "3" }], validated.nodes.p)),
-    ).toBe("<p> even can't be 3")
+      refused(() =>
+        strictXml.attributes([{ name: "priority", value: "false" }], strict.nodes.item),
+      ),
+    ).toBe('item priority can\'t be "false": Invalid input: expected number, received boolean')
   })
 
-  it("reports the zod constraint issue directly on text attrs even for JSON-like text", () => {
+  it("supports custom non-Zod Standard Schema objects and rejects async validators", () => {
+    const customSchema: AttrSchema = {
+      "~standard": {
+        version: 1,
+        vendor: "custom",
+        validate(value) {
+          const obj = value as { tag?: unknown; count?: unknown }
+          if (typeof obj.tag !== "string" || obj.tag.length < 2) {
+            return { issues: [{ message: "too short", path: [{ key: "tag" }] }] }
+          }
+          if (typeof obj.count !== "number" || obj.count < 0) {
+            return { issues: [{ message: "must be non-negative", path: ["count"] }] }
+          }
+          return { value: obj }
+        },
+        jsonSchema: {
+          input: () => ({
+            type: "object",
+            properties: {
+              tag: { type: "string" },
+              count: { type: "integer" },
+            },
+          }),
+          output: () => ({}),
+        },
+      },
+    }
+
+    const custom = new Schema({
+      nodes: {
+        doc: { content: "box+" },
+        box: { content: "text*", attrs: { tag: { default: "ok" }, count: { default: 0 } } },
+        text: {},
+      },
+    })
+    const customXml = new Xml({ schema: custom, attrSchemas: { box: customSchema } })
+
+    const [built] = customXml.blocks('<box tag="math" count="4">x</box>')
+    expect(built!.attrs).toEqual({ tag: "math", count: 4 })
+    expect(refused(() => customXml.blocks('<box tag="a">x</box>'))).toBe(
+      'box tag can\'t be "a": too short',
+    )
+    expect(refused(() => customXml.blocks('<box count="-1">x</box>'))).toBe(
+      'box count can\'t be "-1": must be non-negative',
+    )
+
+    const asyncSchema: AttrSchema = {
+      "~standard": {
+        version: 1,
+        vendor: "async",
+        validate: () => Promise.resolve({ value: {} }),
+        jsonSchema: {
+          input: () => ({ type: "object", properties: { tag: { type: "string" } } }),
+          output: () => ({}),
+        },
+      },
+    }
+    const asyncOne = new Schema({
+      nodes: {
+        doc: { content: "box+" },
+        box: { content: "text*", attrs: { tag: { default: "" } } },
+        text: {},
+      },
+    })
+    const asyncXml = new Xml({ schema: asyncOne, attrSchemas: { box: asyncSchema } })
+    expect(() => asyncXml.blocks("<box>x</box>")).toThrow(
+      "attrSchema for <box> returned a Promise; async validation is not supported",
+    )
+  })
+
+  it("reports the schema constraint directly on text attrs even for JSON-like text", () => {
     const coded = new Schema({
       nodes: {
         doc: { content: "p+" },
@@ -204,35 +356,17 @@ describe("attributes and Option B formats", () => {
     )
   })
 
-  it("supports nullable string attrs explicitly declared as json", () => {
-    const nullableXml = new Xml({
-      schema,
-      attrFormats: { section: { color: "json", owner: "json" } },
-    })
-    const colored = schema.nodes.section.create({ id: "s", color: "red" }, title("T"))
-    const { doc: one, idList: ids } = docWithIds(colored)
-    const [secId] = idsOf(one, ids, "section")
-    const [titleId] = idsOf(one, ids, "title")
-    expect(
-      edit(one, ids, {
-        op: "rewrite",
-        nodes: nullableXml.rewrite(
-          `<section id="${secId}" color="null"><keep id="${titleId}"/></section>`,
-          one,
-          ids,
-        ),
-      }).doc.child(0).attrs.color,
-    ).toBeNull()
-    expect(
-      nullableXml.attributes([{ name: "color", value: '"null"' }], schema.nodes.section),
-    ).toEqual({ color: "null" })
-  })
-
-  it("writes an object attr with arbitrary keys as JSON, and reads Object-method attr names", () => {
+  it("reads an object attr when declared as an object schema and handles Object-method names", () => {
     const obj = { "a.b": 1, "c d": [2], "0": "x", q: `it's "quoted"` }
     const objXml = new Xml({
       schema,
-      attrFormats: { section: { color: "json", owner: "json" } },
+      attrSchemas: {
+        ...attrSchemas,
+        section: z.object({
+          color: z.record(z.string(), z.unknown()).nullable(),
+          owner: z.object({ id: z.string() }).nullable(),
+        }),
+      },
     })
     const { doc: one, idList: ids } = docWithIds(
       schema.nodes.section.create({ id: "s", color: obj }, [
@@ -252,7 +386,10 @@ describe("attributes and Option B formats", () => {
         text: {},
       },
     })
-    const namedXml = new Xml({ schema: named })
+    const namedXml = new Xml({
+      schema: named,
+      attrSchemas: { paragraph: z.object({ constructor: z.string() }) },
+    })
     expect(namedXml.blocks('<paragraph constructor="x">a</paragraph>')[0]!.attrs).toEqual({
       constructor: "x",
     })
@@ -270,7 +407,7 @@ describe("attributes and Option B formats", () => {
     expect(refused(() => xml.find("<link>hi</link>"))).toBe('<link> needs the attribute "href"')
   })
 
-  it("refuses attrs a zod schema takes when ProseMirror validate disagrees", () => {
+  it("refuses attrs a Standard Schema takes when ProseMirror validate disagrees", () => {
     const numeric = (value: unknown) => {
       if (value !== 1) throw new Error("must be 1")
     }
@@ -283,11 +420,14 @@ describe("attributes and Option B formats", () => {
       },
       marks: { link: { attrs: { href: { validate: "string" } } } },
     })
-    const loose = z.union([z.number(), z.string()])
+    const numOnly = z.number()
     const sizedXml = new Xml({
       schema: sized,
-      attrSchemas: { p: z.object({ size: loose }), link: z.object({ href: loose }) },
-      attrFormats: { link: { href: "json" } },
+      attrSchemas: {
+        p: z.object({ size: numOnly }),
+        q: z.object({ size: numOnly }),
+        link: z.object({ href: numOnly }),
+      },
     })
     expect(refused(() => sizedXml.blocks('<p size="2">a</p>'))).toBe("<p> size can't be 2")
     expect(refused(() => sizedXml.blocks('<p><link href="5">a</link></p>'))).toBe(
@@ -295,7 +435,7 @@ describe("attributes and Option B formats", () => {
     )
     const one = sized.nodes.doc.create(null, sized.nodes.p.create(null, sized.text("a")))
     const ids = IdList.new().insertAfter(null, { bunchId: "s", counter: 0 }, one.content.size)
-    const [pId] = idsOf(one, ids, "p")
+    const [pId] = idsOf(one, ids, "p", sizedXml)
     expect(refused(() => sizedXml.rewrite(`<p id="${pId}" size="2">a</p>`, one, ids))).toBe(
       "<p> size can't be 2",
     )
@@ -329,12 +469,15 @@ describe("attributes and Option B formats", () => {
         text: {},
       },
     })
-    const sourcedXml = new Xml({ schema: sourced })
+    const sourcedXml = new Xml({
+      schema: sourced,
+      attrSchemas: { p: z.object({ src: z.string(), w: z.number() }) },
+    })
     expect(refused(() => sourcedXml.blocks("<p>hi</p>"))).toBe("<p> src can't be null")
 
     const one = sourced.nodes.doc.create(null, sourced.nodes.p.create(null, sourced.text("hi")))
     const ids = IdList.new().insertAfter(null, { bunchId: "v", counter: 0 }, one.content.size)
-    const [pId] = idsOf(one, ids, "p")
+    const [pId] = idsOf(one, ids, "p", sourcedXml)
     const nodes = sourcedXml.rewrite(`<p id="${pId}">hi there</p>`, one, ids)
     expect(edit(one, ids, { op: "rewrite", nodes }).doc.textContent).toBe("hi there")
     expect(
@@ -343,7 +486,7 @@ describe("attributes and Option B formats", () => {
 
     const two = sourced.nodes.doc.create(null, sourced.nodes.q.create(null, sourced.text("a")))
     const twoIds = IdList.new().insertAfter(null, { bunchId: "q", counter: 0 }, two.content.size)
-    const [qId] = idsOf(two, twoIds, "q")
+    const [qId] = idsOf(two, twoIds, "q", sourcedXml)
     expect(
       refused(() =>
         edit(two, twoIds, { op: "set", blocks: [{ id: qId!, type: sourced.nodes.p, attrs: {} }] }),
@@ -351,11 +494,25 @@ describe("attributes and Option B formats", () => {
     ).toBe("<p> src can't be null")
   })
 
-  it("skips undefined attrs in XML and reads string|null validate attrs cleanly", () => {
+  it("skips undefined attrs in XML and keeps block hidden id on nullable rewrite", () => {
     const [block] = xml.blocks('<paragraph><link href="404" title="2024">x</link></paragraph>')
     expect(block!.firstChild!.marks[0]!.attrs).toEqual({ href: "404", title: "2024" })
     const [nulled] = xml.blocks('<paragraph><link href="[1]" title="null">x</link></paragraph>')
     expect(nulled!.firstChild!.marks[0]!.attrs).toEqual({ href: "[1]", title: "null" })
+
+    const colored = schema.nodes.section.create({ id: "s", color: "red" }, title("T"))
+    const { doc: secDoc, idList: secIds } = docWithIds(colored)
+    const [secId] = idsOf(secDoc, secIds, "section")
+    const [titleId] = idsOf(secDoc, secIds, "title")
+    const rewritten = edit(secDoc, secIds, {
+      op: "rewrite",
+      nodes: xml.rewrite(
+        `<section id="${secId}"><keep id="${titleId}"/></section>`,
+        secDoc,
+        secIds,
+      ),
+    }).doc.child(0)
+    expect(rewritten.attrs).toEqual({ id: "s", color: null, owner: null })
 
     const withUndef = new Schema({
       nodes: {
@@ -364,12 +521,16 @@ describe("attributes and Option B formats", () => {
         text: {},
       },
     })
+    const undefXml = new Xml({
+      schema: withUndef,
+      attrSchemas: { p: z.object({ opt: z.string().optional() }) },
+    })
     const undefDoc = withUndef.nodes.doc.create(null, withUndef.nodes.p.create())
     const undefIds = IdList.new().insertAfter(
       null,
       { bunchId: "x", counter: 0 },
       undefDoc.content.size,
     )
-    expect(toXml(undefDoc, undefIds)).toBe('<doc>\n  <p id="x:0"></p>\n</doc>')
+    expect(undefXml.write(undefDoc, undefIds)).toBe('<doc>\n  <p id="x:0"></p>\n</doc>')
   })
 })

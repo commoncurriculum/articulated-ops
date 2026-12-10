@@ -19,6 +19,9 @@
     "lint:oxfmt": "oxfmt --check .",
     "fmt": "oxfmt ."
   },
+  "dependencies": {
+    "@standard-schema/spec": "^1.1.0"
+  },
   "devDependencies": {
     "articulated": "^1.4.0",
     "oxfmt": "^0.82.0",

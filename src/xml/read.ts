@@ -9,18 +9,20 @@ import {
   type Schema,
 } from "prosemirror-model"
 
-import { completeAttrs, own } from "../attrs"
+import { own } from "../attrs"
 import { locateBlock, type Located } from "../ids"
 import { kindOf } from "../kind"
 import { Refusal } from "../refusal"
 import type { Keep, Rewrite } from "../rewrite"
 import { textBlocksIn } from "../text"
 import {
-  type AttrFormats,
+  type AttrContracts,
   type AttrSchema,
+  compileAttrContracts,
   ID_ATTRIBUTE,
   readAttributes,
-  visibleDefaults,
+  readCompleteAttrs,
+  readRewriteAttrs,
 } from "./attributes"
 import {
   childElements,
@@ -35,10 +37,8 @@ import { blockToXml, toXml } from "./write"
 
 export interface XmlOptions {
   schema: Schema
-  /** The schema, such as a zod object, each node or mark type's attrs are checked by. */
+  /** Standard Schema contracts with JSON Schema metadata, keyed by node or mark name. */
   attrSchemas?: { readonly [type: string]: AttrSchema }
-  /** Wire format ("text" or "json") for attrs whose ProseMirror spec doesn't determine it. */
-  attrFormats?: AttrFormats
   /** Attrs a new block of a type gets where the XML doesn't write them, such as a fresh id. */
   newBlockAttrs?: (type: NodeType) => Attrs
 }
@@ -48,28 +48,26 @@ const OUTSIDE_A_BLOCK = "outside a block; wrap it in a block"
 /** Writes ProseMirror documents as XML and reads XML back into nodes, rewrites, marks, and attrs. */
 export class Xml {
   private readonly schema: Schema
-  private readonly attrSchemas: { readonly [type: string]: AttrSchema }
-  private readonly attrFormats: AttrFormats
+  private readonly contracts: AttrContracts
   private readonly newBlockAttrs: (type: NodeType) => Attrs
   private readonly inlineCtx: InlineContext
 
   constructor(options: XmlOptions) {
     this.schema = options.schema
-    this.attrSchemas = options.attrSchemas ?? {}
-    this.attrFormats = options.attrFormats ?? {}
+    this.contracts = compileAttrContracts(this.schema, options.attrSchemas ?? {})
     this.newBlockAttrs = options.newBlockAttrs ?? (() => ({}))
     this.inlineCtx = {
       schema: this.schema,
-      readAttrs: (attributes, type) => this.attributes(attributes, type),
+      readCompleteAttrs: (attributes, type) => readCompleteAttrs(attributes, type, this.contracts),
     }
   }
 
   write(doc: PMNode, idList: IdList): string {
-    return toXml(doc, idList, this.attrFormats)
+    return toXml(doc, idList, this.contracts)
   }
 
   writeBlock(located: Located, idList: IdList): string {
-    return blockToXml(located, idList, this.attrFormats)
+    return blockToXml(located, idList, this.contracts)
   }
 
   /** Inline content to go into `within`, a text block or the text blocks inside it. */
@@ -97,7 +95,12 @@ export class Xml {
     if (kindOf(type) !== "container") {
       throw new Refusal(`<${type.name}> holds no blocks, so it can't be split into`)
     }
-    const attrs = completeAttrs(type, this.newBlockAttrsOf(element, type))
+    const attrs = readCompleteAttrs(
+      element.attributes,
+      type,
+      this.contracts,
+      this.newBlockAttrs(type),
+    )
     const children = childElements(element.children, OUTSIDE_A_BLOCK).map((child) =>
       this.blockFrom(child),
     )
@@ -147,7 +150,7 @@ export class Xml {
   mark(name: string, attributes: Iterable<{ name: string; value: string }> = []): Mark {
     const type = this.markType(name)
     if (!type) throw new Refusal(`<${name}> is not a mark`)
-    return type.create(completeAttrs(type, this.attributes(attributes, type)))
+    return type.create(readCompleteAttrs(attributes, type, this.contracts))
   }
 
   markType(name: string): MarkType | undefined {
@@ -163,9 +166,9 @@ export class Xml {
   attributes(
     attributes: Iterable<{ name: string; value: string }>,
     type: NodeType | MarkType,
+    base?: Attrs,
   ): Attrs {
-    const schema = own(this.attrSchemas, type.name)
-    return readAttributes(attributes, type, schema?.shape ?? {}, this.attrFormats)
+    return readAttributes(attributes, type, this.contracts, base)
   }
 
   private hasUnknownTag(children: readonly XmlChild[]): boolean {
@@ -188,10 +191,7 @@ export class Xml {
       )
     }
     const written = element.attributes.filter(({ name }) => name !== ID_ATTRIBUTE)
-    const attrs = {
-      ...visibleDefaults(type),
-      ...this.attributes(written, type),
-    }
+    const attrs = readRewriteAttrs(written, type, this.contracts, current.attrs)
     const where = `inside ${id} but outside a block; wrap it in a block`
     const content = this.contentOf(element, type, current.content, where, (child) => {
       if (child.name === "keep") return keepFrom(child)
@@ -207,13 +207,6 @@ export class Xml {
     const type = this.blockType(element.name)
     if (!type) throw new Refusal(`<${element.name}> is not a block`)
     return type
-  }
-
-  private newBlockAttrsOf(element: XmlElementNode, type: NodeType): Attrs {
-    return {
-      ...this.newBlockAttrs(type),
-      ...this.attributes(element.attributes, type),
-    }
   }
 
   private contentOf<Child>(
@@ -247,7 +240,12 @@ export class Xml {
   private blockFrom(element: XmlElementNode): PMNode {
     refuseNewId(element)
     const type = this.elementBlockType(element)
-    const attrs = this.newBlockAttrsOf(element, type)
+    const attrs = readCompleteAttrs(
+      element.attributes,
+      type,
+      this.contracts,
+      this.newBlockAttrs(type),
+    )
     const content = this.contentOf(element, type, Fragment.empty, OUTSIDE_A_BLOCK, (child) =>
       this.blockFrom(child),
     )
