@@ -1,4 +1,5 @@
 import type { StandardJSONSchemaV1, StandardSchemaV1 } from "@standard-schema/spec"
+import { fromJsonSchema, type ObjectType, ParseError, type Type, type as ark } from "arktype"
 import { type Attrs, type MarkType, NodeType, type Schema } from "prosemirror-model"
 
 import {
@@ -47,8 +48,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function isAttrSchema(value: unknown): value is AttrSchema {
-  if (!isRecord(value)) return false
-  const std = value["~standard"]
+  if ((typeof value !== "object" && typeof value !== "function") || value === null) return false
+  const std = Reflect.get(value, "~standard")
   return (
     isRecord(std) &&
     std.version === 1 &&
@@ -58,98 +59,52 @@ function isAttrSchema(value: unknown): value is AttrSchema {
   )
 }
 
-function jsonTypeOf(value: unknown): string {
-  return value === null ? "null" : Array.isArray(value) ? "array" : typeof value
+const ARRAY_TYPE = ark("unknown[]")
+const OBJECT_TYPE = ark.object.as<Record<string, unknown>>()
+const STRING_TYPE = ark.string
+const TEXT_ATTR_TYPE = ark("string | null | undefined")
+const NEVER_TYPE = ark.never
+const UNKNOWN_TYPE = ark.unknown
+
+function deriveFormat(prop: Type, owner: string, name: string): AttrFormat {
+  if (prop.equals(NEVER_TYPE)) {
+    throw new Error(`<${owner}>.${name} accepts no values`)
+  }
+  if (prop.equals(UNKNOWN_TYPE)) {
+    throw new Error(`<${owner}>.${name} has no determinable type`)
+  }
+  if (!prop.overlaps(STRING_TYPE)) return "json"
+  if (prop.extends(TEXT_ATTR_TYPE)) return "text"
+  throw new Error(
+    `<${owner}>.${name} mixes string and non-string types, so its XML format is ambiguous`,
+  )
 }
 
-function resolvePointer(root: Record<string, unknown>, ref: string): unknown {
-  if (ref === "#") return root
-  if (!ref.startsWith("#/")) return undefined
-  let current: unknown = root
-  for (const segment of ref.slice(2).split("/")) {
-    if (!isRecord(current)) return undefined
-    const key = segment.replaceAll("~1", "/").replaceAll("~0", "~")
-    if (!Object.hasOwn(current, key)) return undefined
-    current = current[key]
-  }
-  return current
-}
-
-function collectTypes(
-  schema: Record<string, unknown>,
-  root: Record<string, unknown>,
-  seen: Set<object> = new Set(),
-): Set<string> | null {
-  if (seen.has(schema)) return new Set()
-  seen.add(schema)
-
-  if (typeof schema.$ref === "string") {
-    const target = resolvePointer(root, schema.$ref)
-    if (!isRecord(target)) return null
-    return collectTypes(target, root, seen)
-  }
-
-  if (Object.hasOwn(schema, "const")) {
-    return new Set([jsonTypeOf(schema.const)])
-  }
-
-  if (Array.isArray(schema.enum) && schema.enum.length > 0) {
-    return new Set(schema.enum.map(jsonTypeOf))
-  }
-
-  const branches = Array.isArray(schema.anyOf)
-    ? schema.anyOf
-    : Array.isArray(schema.oneOf)
-      ? schema.oneOf
-      : undefined
-  if (branches !== undefined) {
-    if (branches.length === 0) return null
-    const out = new Set<string>()
-    for (const branch of branches) {
-      if (!isRecord(branch)) return null
-      const sub = collectTypes(branch, root, seen)
-      if (sub === null) return null
-      for (const t of sub) out.add(t)
-    }
-    return out.size > 0 ? out : null
-  }
-
-  if (typeof schema.type === "string") {
-    return new Set([schema.type])
-  }
-
-  if (Array.isArray(schema.type) && schema.type.length > 0) {
-    const out = new Set<string>()
-    for (const t of schema.type) {
-      if (typeof t !== "string") return null
-      out.add(t)
-    }
-    return out
-  }
-
-  return null
-}
-
-function deriveFormat(
-  prop: Record<string, unknown>,
-  root: Record<string, unknown>,
-  owner: string,
+function branchPropType(
+  branch: ObjectType<Record<string, unknown>>,
   name: string,
-): AttrFormat {
-  const types = collectTypes(prop, root)
-  if (types === null || types.size === 0) {
-    throw new Error(`<${owner}>.${name} JSON Schema has no determinable type`)
+): Type | undefined {
+  const declared = branch.props.find((prop) => prop.key === name)
+  if (declared) return declared.value
+  try {
+    return branch.get(name)
+  } catch (error) {
+    if (error instanceof ParseError) return undefined
+    throw error
   }
-  const nonNull = new Set([...types].filter((type) => type !== "null"))
-  if (nonNull.has("string")) {
-    if (nonNull.size > 1) {
-      throw new Error(
-        `<${owner}>.${name} mixes string and non-string types, so its XML format is ambiguous`,
-      )
-    }
-    return "text"
+}
+
+function resolvePropType(
+  branches: readonly ObjectType<Record<string, unknown>>[],
+  name: string,
+): Type | undefined {
+  let combined: Type | undefined
+  for (const branch of branches) {
+    const prop = branchPropType(branch, name)
+    if (!prop) return undefined
+    combined = combined ? combined.or(prop) : prop
   }
-  return "json"
+  return combined
 }
 
 export function compileAttrContracts(
@@ -176,22 +131,28 @@ export function compileAttrContracts(
       )
     }
 
-    const jsonSchema = attrSchema["~standard"].jsonSchema.input({ target: "draft-2020-12" })
-    const properties =
-      isRecord(jsonSchema) && isRecord(jsonSchema.properties) ? jsonSchema.properties : undefined
-    if (!properties) {
-      throw new Error(
-        `attrSchema for <${type.name}> must produce an object JSON Schema with properties`,
-      )
+    const parsed = fromJsonSchema(attrSchema)
+    const objectType =
+      !parsed.equals(NEVER_TYPE) && !parsed.extends(ARRAY_TYPE)
+        ? parsed.ifExtends(OBJECT_TYPE)
+        : undefined
+    if (!objectType) {
+      throw new Error(`attrSchema for <${type.name}> must produce an object schema`)
     }
+
+    const branches: ObjectType<Record<string, unknown>>[] = []
+    objectType.distribute((branch) => {
+      const branchObj = branch.ifExtends(OBJECT_TYPE)
+      if (branchObj) branches.push(branchObj)
+    })
 
     const formats: Record<string, AttrFormat> = {}
     for (const name of names) {
-      const prop = own(properties, name)
-      if (!isRecord(prop)) {
+      const prop = resolvePropType(branches, name)
+      if (!prop) {
         throw new Error(`attrSchema for <${type.name}> is missing attribute "${name}"`)
       }
-      formats[name] = deriveFormat(prop, jsonSchema, type.name, name)
+      formats[name] = deriveFormat(prop, type.name, name)
     }
 
     contracts.set(type, { schema: attrSchema, formats })

@@ -1,3 +1,4 @@
+import { type as ark } from "arktype"
 import { IdList } from "articulated"
 import { Schema } from "prosemirror-model"
 import { describe, expect, it } from "vitest"
@@ -152,7 +153,25 @@ describe("attributes and Standard Schema contracts", () => {
           schema: simple,
           attrSchemas: { box: z.object({ count: z.unknown() }) },
         }),
-    ).toThrow("<box>.count JSON Schema has no determinable type")
+    ).toThrow("<box>.count has no determinable type")
+
+    expect(
+      () =>
+        new Xml({
+          schema: simple,
+          attrSchemas: { box: z.object({ count: z.never().optional() }) },
+        }),
+    ).toThrow("<box>.count accepts no values")
+
+    for (const nonObject of [z.string(), z.array(z.string()), z.object({ count: z.never() })]) {
+      expect(
+        () =>
+          new Xml({
+            schema: simple,
+            attrSchemas: { box: nonObject as unknown as AttrSchema },
+          }),
+      ).toThrow("attrSchema for <box> must produce an object schema")
+    }
 
     expect(
       () =>
@@ -532,5 +551,110 @@ describe("attributes and Standard Schema contracts", () => {
       undefDoc.content.size,
     )
     expect(undefXml.write(undefDoc, undefIds)).toBe('<doc>\n  <p id="x:0"></p>\n</doc>')
+  })
+
+  it("derives formats through allOf and recursive $ref JSON Schemas", () => {
+    const refSchema: AttrSchema = {
+      "~standard": {
+        version: 1,
+        vendor: "custom",
+        validate: (value) => ({ value }),
+        jsonSchema: {
+          input: () => ({
+            $defs: {
+              Tag: { type: "string" },
+              LinkNode: {
+                type: "object",
+                properties: {
+                  label: { type: "string" },
+                  next: { anyOf: [{ $ref: "#/$defs/LinkNode" }, { type: "null" }] },
+                },
+              },
+            },
+            type: "object",
+            properties: {
+              tag: { allOf: [{ $ref: "#/$defs/Tag" }, { minLength: 2 }] },
+              chain: { $ref: "#/$defs/LinkNode" },
+            },
+          }),
+          output: () => ({}),
+        },
+      },
+    }
+    const graph = new Schema({
+      nodes: {
+        doc: { content: "item+" },
+        item: {
+          content: "text*",
+          attrs: { tag: { default: "" }, chain: { default: null } },
+        },
+        text: {},
+      },
+    })
+    const graphXml = new Xml({ schema: graph, attrSchemas: { item: refSchema } })
+    const [item] = graphXml.blocks(
+      '<item tag="42" chain=\'{"label":"a","next":{"label":"b","next":null}}\'>x</item>',
+    )
+    expect(item!.attrs).toEqual({
+      tag: "42",
+      chain: { label: "a", next: { label: "b", next: null } },
+    })
+  })
+
+  it("accepts ArkType object schemas directly as attrSchemas", () => {
+    const arkDocSchema = new Schema({
+      nodes: {
+        doc: { content: "card+" },
+        card: {
+          content: "text*",
+          attrs: {
+            level: { default: 1 },
+            color: { default: null },
+            visible: { default: false },
+            tags: { default: [] },
+            range: { default: null },
+          },
+        },
+        text: {},
+      },
+    })
+    const cardContract = ark({
+      level: "1 <= number.integer <= 4 = 1",
+      color: "string | null",
+      visible: "boolean",
+      tags: "string[]",
+      range: ark({ start: "number.integer", end: "number.integer" })
+        .narrow((r) => r.start <= r.end)
+        .or("null"),
+    })
+    const arkXml = new Xml({ schema: arkDocSchema, attrSchemas: { card: cardContract } })
+    const card = arkDocSchema.nodes.card.create(
+      {
+        level: 3,
+        color: "123",
+        visible: true,
+        tags: ["a", "b"],
+        range: { start: 1, end: 4 },
+      },
+      arkDocSchema.text("body"),
+    )
+    const one = arkDocSchema.nodes.doc.create(null, card)
+    const ids = IdList.new().insertAfter(null, { bunchId: "a", counter: 0 }, one.content.size)
+    const written = arkXml.write(one, ids)
+    expect(written).toContain('level="3"')
+    expect(written).toContain('color="123"')
+    expect(written).toContain('visible="true"')
+
+    const body = written.replace(/^<doc>|<\/doc>$/g, "")
+    expect(edit(one, ids, { op: "rewrite", nodes: arkXml.rewrite(body, one, ids) }).steps).toEqual(
+      [],
+    )
+
+    expect(refused(() => arkXml.blocks('<card level="5">x</card>'))).toContain(
+      "card level can't be",
+    )
+    expect(refused(() => arkXml.blocks('<card range=\'{"start":9,"end":2}\'>x</card>'))).toContain(
+      "card range",
+    )
   })
 })

@@ -11,6 +11,9 @@ importers:
       '@standard-schema/spec':
         specifier: ^1.1.0
         version: 1.1.0
+      arktype:
+        specifier: ^3.0.6
+        version: 3.0.6
     devDependencies:
       articulated:
         specifier: ^1.4.0
@@ -425,6 +428,10 @@ packages:
 
   '@vitest/spy@5.1.2':
     resolution: {integrity: sha512-PQl0/3+p9GaY71+MHywN6oyHfLhVDD5kcbm7oNRldA2F0ExMU3S8RQdnpteJ9gFAdK5P6KCgE6LqCpUgy57KzA==}
+
+  arktype@3.0.6:
+    resolution: {integrity: sha512-LQRqvx5U2fatyrH9EPCqtv38UFfWAn83jWb7zBjg7ijVJuOuYMdp/qf3yZjaltHI7mnqf84p1pYOM089yKQr2Q==}
+    hasBin: true
 
   articulated@1.4.0:
     resolution: {integrity: sha512-DOzCTECXbuxvXJMdbB9eHQ+dM+PGjuKhg/pwaE15l6RZyLW7Ydsr5mkR1buDTUTnPe0+1VoK4aOyyJPmv0E27Q==}
@@ -934,6 +941,8 @@ snapshots:
       vite: 8.4.2
 
   '@vitest/spy@5.1.2': {}
+
+  arktype@3.0.6: {}
 
   articulated@1.4.0:
     dependencies:
