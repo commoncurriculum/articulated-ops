@@ -52,6 +52,28 @@ describe("replace", () => {
     ])
   })
 
+  it("gives new words the marks every inline node they replace has, inline nodes too", () => {
+    const bold = schema.marks.bold.create()
+    const { doc: one, idList: ids } = docWithIds(
+      section(
+        "Card",
+        paragraph(
+          text("Hi ", ["bold"]),
+          schema.nodes.mention.create({ name: "Ada" }, null, [bold]),
+          text(" there", ["bold"]),
+        ),
+      ),
+    )
+    const [only] = idsOf(one, ids, "paragraph")
+    const tr = edit(one, ids, {
+      op: "replace",
+      in: only,
+      find: "Hi ￼ there",
+      content: [text("Bye")],
+    })
+    expect(tr.doc.child(0).child(1).toJSON()).toEqual(paragraph(text("Bye", ["bold"])).toJSON())
+  })
+
   it("uses content with marks as written", () => {
     const tr = edit(doc, idList, {
       op: "replace",
@@ -92,16 +114,6 @@ describe("find", () => {
     expect(tr.doc.child(0).child(2).toJSON()).toEqual(
       paragraph(text("Share with a "), text("partner", ["bold"]), text(".")).toJSON(),
     )
-  })
-
-  it("takes the first of several texts that's found", () => {
-    const tr = edit(doc, idList, {
-      op: "replace",
-      in: share,
-      find: ["nobody", "partner"],
-      content: [text("friend")],
-    })
-    expect(tr.doc.child(0).child(2).textContent).toBe("Share with a friend.")
   })
 
   it("says what the block holds when the text isn't there, and refuses an empty find", () => {
@@ -147,12 +159,12 @@ describe("mark", () => {
     expect(marked.marks.map((mark) => mark.type.name)).toEqual(["highlight"])
   })
 
-  it("names the likelier text when none of a find's texts is there", () => {
+  it("names the text it didn't find", () => {
     expect(
       refusal(doc, idList, {
         op: "mark",
         in: share,
-        find: ["Tom & Jerry", "Tom &amp; Jerry"],
+        find: "Tom & Jerry",
         action: "add",
         mark: schema.marks.bold.create(),
       }),
@@ -230,7 +242,7 @@ describe("insert", () => {
 
 describe("delete", () => {
   it("deletes each block once, even when it's also inside another one being deleted", () => {
-    const tr = edit(doc, idList, { op: "delete", ids: [share, warmUp] })
+    const tr = edit(doc, idList, { op: "delete", ids: [share, warmUp, warmUp] })
     expect(tr.doc.childCount).toBe(1)
     expect(tr.doc.child(0).attrs.id).toBe("Practice")
   })
@@ -328,11 +340,19 @@ describe("rewrite", () => {
         `<section id="${warmUp}"><keep id="${warmUpTitle}"/></section><paragraph id="${share}">Hi</paragraph>`,
       ),
     ).toContain("is inside another node in the same rewrite")
+    expect(
+      rewrite(`<paragraph id="${share}">Hi</paragraph><paragraph id="${share}">Yo</paragraph>`),
+    ).toBe(`${share} is written twice in the same rewrite`)
+    expect(
+      rewrite(
+        `<section id="${warmUp}"><keep id="${warmUpTitle}"/><keep id="${warmUpTitle}"/></section>`,
+      ),
+    ).toBe(`${warmUpTitle} is written twice in ${warmUp}`)
     expect(refusal(doc, idList, { op: "rewrite", nodes: [] })).toBe("rewrite holds no nodes")
     expect(
       refusal(doc, idList, {
         op: "rewrite",
-        nodes: [{ kind: "leaf", id: share, type: schema.nodes.paragraph, attrs: {} }],
+        nodes: [{ kind: "leaf", id: share, attrs: {} }],
       }),
     ).toBe(`${share} is a text node, not a leaf node`)
   })

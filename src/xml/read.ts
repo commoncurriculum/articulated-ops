@@ -1,13 +1,21 @@
 import type { IdList } from "articulated"
-import type { Attrs, Mark, MarkType, Node as PMNode, NodeType, Schema } from "prosemirror-model"
+import {
+  type Attrs,
+  Fragment,
+  type Mark,
+  type MarkType,
+  type Node as PMNode,
+  type NodeType,
+  type Schema,
+} from "prosemirror-model"
 import type * as z from "zod"
 
-import type { Find, Keep, NewBlock, Rewrite } from "../edit"
+import type { Keep, NewBlock, Rewrite } from "../edit"
 import { locateBlock } from "../ids"
 import { kindOf } from "../kind"
 import { Refusal } from "../refusal"
-import { OBJECT_CHARACTER } from "../text"
-import { type AttributeFields, readAttributes, visibleDefaults } from "./attributes"
+import { plainText } from "../text"
+import { type AttributeFields, ID_ATTRIBUTE, readAttributes, visibleDefaults } from "./attributes"
 
 /**
  * A DOMParser, or on a server xmldom's, which throws on XML that isn't well-formed. Its document
@@ -70,7 +78,7 @@ export class XmlReader {
       if (element.nodeName === "keep") {
         throw new Refusal("<keep> goes inside a node being rewritten, in place of a child")
       }
-      if (!element.hasAttribute("id")) {
+      if (!element.hasAttribute(ID_ATTRIBUTE)) {
         throw new Refusal(
           `rewrite holds nodes written with their ids, but <${element.nodeName}> has none`,
         )
@@ -80,19 +88,16 @@ export class XmlReader {
   }
 
   /**
-   * A find copied from the XML: its text, with each inline node as one object character, then
-   * as written, so `&amp;` finds the `&` the XML shows that way. A find that isn't well-formed
-   * XML, such as a bare `&`, is only as written.
+   * A find copied from the XML, as the text it reads to, with each inline node as one object
+   * character. A find that isn't well-formed XML, such as a bare `&`, is the text as written.
    */
-  find(xml: string): Find {
-    let plain: string
+  find(xml: string): string {
     try {
-      plain = this.textOf(this.parse(xml))
+      return plainText(Fragment.from(this.inlineFrom(this.parse(xml), false)))
     } catch (error) {
       if (error instanceof Refusal) return xml
       throw error
     }
-    return plain !== xml && plain !== "" ? [plain, xml] : xml
   }
 
   /**
@@ -130,25 +135,17 @@ export class XmlReader {
     return root
   }
 
-  /** `plainText`'s rule, over XML not yet read into nodes. */
-  private textOf(parent: Element): string {
-    let text = ""
-    for (const child of Array.from(parent.childNodes)) {
-      if (isText(child)) text += child.textContent ?? ""
-      else if (child.nodeType === ELEMENT_NODE) {
-        const node = this.schema.nodes[child.nodeName]
-        text += node?.isInline && !node.isText ? OBJECT_CHARACTER : this.textOf(child as Element)
-      }
-    }
-    return text
-  }
-
   private rewriteFrom(element: Element, doc: PMNode, idList: IdList): Rewrite {
-    const id = element.getAttribute("id")!
+    const id = element.getAttribute(ID_ATTRIBUTE)!
     const type = this.blockType(element.nodeName)
     if (!type) throw new Refusal(`<${element.nodeName}> is not a block`)
     const current = locateBlock(doc, idList, id).node
-    const written = Array.from(element.attributes).filter(({ name }) => name !== "id")
+    if (current.type !== type) {
+      throw new Refusal(
+        `${id} is a <${current.type.name}>, not a <${type.name}>; change a type with set`,
+      )
+    }
+    const written = Array.from(element.attributes).filter(({ name }) => name !== ID_ATTRIBUTE)
     const attrs = {
       ...visibleDefaults(type.spec.attrs),
       ...this.attributes(written, type, current.attrs),
@@ -156,26 +153,26 @@ export class XmlReader {
     const kind = kindOf(type)
     if (kind === "leaf") {
       refuseLeafContent(element)
-      return { kind, id, type, attrs }
+      return { kind, id, attrs }
     }
     if (kind === "text") {
       const inline = this.refuseEscapedTags(this.inlineFrom(element, true), current.textContent)
-      return { kind, id, type, attrs, inline }
+      return { kind, id, attrs, inline }
     }
     const children = childElements(
       element,
       `inside ${id} but outside a block; wrap it in a block`,
     ).map((child): Rewrite | Keep | NewBlock => {
       if (child.nodeName === "keep") {
-        const kept = child.getAttribute("id")
+        const kept = child.getAttribute(ID_ATTRIBUTE)
         if (!kept) throw new Refusal("<keep> takes the id of the node it keeps")
         return { kind: "keep", id: kept }
       }
-      return child.hasAttribute("id")
+      return child.hasAttribute(ID_ATTRIBUTE)
         ? this.rewriteFrom(child, doc, idList)
         : { kind: "new", node: this.blockFrom(child) }
     })
-    return { kind: "container", id, type, attrs, children }
+    return { kind: "container", id, attrs, children }
   }
 
   private inlineFrom(parent: Element, trim: boolean): PMNode[] {
@@ -239,7 +236,7 @@ export class XmlReader {
   }
 
   private blockFrom(element: Element): PMNode {
-    if (element.hasAttribute("id")) {
+    if (element.hasAttribute(ID_ATTRIBUTE)) {
       throw new Refusal(`new blocks are written without ids, but <${element.nodeName}> has one`)
     }
     const type = this.blockType(element.nodeName)

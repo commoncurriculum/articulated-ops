@@ -4,7 +4,6 @@ import {
   type Attrs,
   Fragment,
   type Mark,
-  type MarkType,
   type NodeType,
   type Node as PMNode,
   Slice,
@@ -18,26 +17,19 @@ import { plainText } from "./text"
 import { diffInline } from "./word-diff"
 
 /**
- * A text to look for. Given several, the first one found is used: a caller that can't tell
- * which of two readings was meant passes both, the likelier first.
- */
-export type Find = string | readonly string[]
-
-/**
- * A node to rewrite in place, by its id. An attr left out of `attrs` keeps its value;
- * `XmlReader.rewrite` gives every attr, since the XML leaves out attrs at their default.
+ * A node to rewrite in place, by its id, keeping its type. An attr left out of `attrs` keeps
+ * its value.
  */
 export type Rewrite =
-  | { kind: "text"; id: string; type: NodeType; attrs: Attrs; inline: readonly PMNode[] }
+  | { kind: "text"; id: string; attrs: Attrs; inline: readonly PMNode[] }
   | {
       kind: "container"
       id: string
-      type: NodeType
       attrs: Attrs
       /** New blocks, and its current children, rewritten or kept, in their order. */
       children: readonly (Rewrite | Keep | NewBlock)[]
     }
-  | { kind: "leaf"; id: string; type: NodeType; attrs: Attrs }
+  | { kind: "leaf"; id: string; attrs: Attrs }
 
 /** A child of a container being rewritten, left as it is. */
 export type Keep = { kind: "keep"; id: string }
@@ -51,9 +43,9 @@ export type Op =
    * text takes the marks of the text it replaces; content with marks or inline nodes is used as
    * written.
    */
-  | { op: "replace"; in: string; find?: Find; nth?: number; content: readonly PMNode[] }
+  | { op: "replace"; in: string; find?: string; nth?: number; content: readonly PMNode[] }
   /** Adds `mark` to the found text, or removes marks of its type. */
-  | { op: "mark"; in: string; find: Find; nth?: number; action: "add" | "remove"; mark: Mark }
+  | { op: "mark"; in: string; find: string; nth?: number; action: "add" | "remove"; mark: Mark }
   /** Sets each block's attrs, and with `type` retypes it, keeping the attrs the new type has. */
   | { op: "set"; blocks: readonly { id: string; type?: NodeType; attrs: Attrs }[] }
   | {
@@ -137,12 +129,10 @@ class Editing {
 
   private markOp({ in: within, find, nth, action, mark }: Extract<Op, { op: "mark" }>) {
     const { block, start, end } = this.find(within, find, nth)
-    this.setMark(
-      block.pos + 1 + start,
-      block.pos + 1 + end,
-      mark.type,
-      action === "add" ? mark : null,
-    )
+    const from = block.pos + 1 + start
+    const to = block.pos + 1 + end
+    if (action === "add") this.tr.addMark(from, to, mark)
+    else this.tr.removeMark(from, to, mark.type)
   }
 
   private setOp({ blocks }: Extract<Op, { op: "set" }>) {
@@ -167,7 +157,7 @@ class Editing {
   }
 
   private deleteOp({ ids }: Extract<Op, { op: "delete" }>) {
-    const located = ids.map((id) => this.locate(id))
+    const located = [...new Set(ids)].map((id) => this.locate(id))
     const outermost = located.filter(
       (inner) => !located.some((outer) => outer !== inner && contains(outer, inner)),
     )
@@ -209,6 +199,9 @@ class Editing {
     if (nodes.length === 0) throw new Refusal("rewrite holds no nodes")
     const targets = nodes.map((rewrite) => ({ rewrite, located: this.locate(rewrite.id) }))
     for (const a of targets) {
+      if (targets.some((b) => b !== a && b.located.pos === a.located.pos)) {
+        throw new Refusal(`${a.rewrite.id} is written twice in the same rewrite`)
+      }
       if (targets.some((b) => b !== a && contains(b.located, a.located))) {
         throw new Refusal(`${a.rewrite.id} is inside another node in the same rewrite`)
       }
@@ -218,11 +211,6 @@ class Editing {
 
   private rewriteNode(rewrite: Rewrite, located: Located): void {
     const { node } = located
-    if (rewrite.type !== node.type) {
-      throw new Refusal(
-        `${rewrite.id} is a <${node.type.name}>, not a <${rewrite.type.name}>; change a type with set`,
-      )
-    }
     if (rewrite.kind !== kindOf(node.type)) {
       throw new Refusal(`${rewrite.id} is a ${kindOf(node.type)} node, not a ${rewrite.kind} node`)
     }
@@ -265,6 +253,7 @@ class Editing {
       if (!existing) {
         throw new Refusal(`${child.id} is not a child of ${id}; rewrite can't move nodes`)
       }
+      if (kept.has(existing)) throw new Refusal(`${child.id} is written twice in ${id}`)
       if (existing.pos < cursor) {
         throw new Refusal(`${child.id} is out of order; rewrite can't move nodes`)
       }
@@ -320,7 +309,7 @@ class Editing {
     let common: readonly Mark[] | null = null
     this.doc.nodesBetween(from, to, (node) => {
       if (!node.isInline) return true
-      const marks = node.isText ? node.marks : []
+      const marks = node.marks
       common = common === null ? marks : common.filter((mark) => mark.isInSet(marks))
       return false
     })
@@ -328,31 +317,23 @@ class Editing {
   }
 
   /** Finds text in the plain text of the block `within`, or of the text blocks inside it. */
-  private find(within: string, find: Find, nth?: number): Hit {
-    const texts = [...new Set(typeof find === "string" ? [find] : find)].filter((t) => t !== "")
-    if (texts.length === 0) throw new Refusal("find is empty")
+  private find(within: string, text: string, nth?: number): Hit {
+    if (text === "") throw new Refusal("find is empty")
     const scope = this.locate(within)
-    let searched = texts[0]
-    let hits: Hit[] = []
-    for (const text of texts) {
-      searched = text
-      hits = this.findAll(scope, text)
-      if (hits.length > 0) break
-    }
-
+    const hits = this.findAll(scope, text)
     if (hits.length === 0) {
-      const shown = scope.node.isTextblock ? `; its text is "${plainText(scope.node)}"` : ""
-      throw new Refusal(`"${texts[0]}" is not in ${within}${shown}`)
+      const shown = scope.node.isTextblock ? `; its text is "${plainText(scope.node.content)}"` : ""
+      throw new Refusal(`"${text}" is not in ${within}${shown}`)
     }
     if (nth !== undefined) {
       const hit = hits[nth - 1]
       if (!hit) {
-        throw new Refusal(`"${searched}" appears ${hits.length} times, so there is no match ${nth}`)
+        throw new Refusal(`"${text}" appears ${hits.length} times, so there is no match ${nth}`)
       }
       return hit
     }
     if (hits.length > 1) {
-      throw new Refusal(`"${searched}" appears ${hits.length} times; add nth or a longer find`)
+      throw new Refusal(`"${text}" appears ${hits.length} times; add nth or a longer find`)
     }
     return hits[0]
   }
@@ -369,7 +350,7 @@ class Editing {
 
     const hits: Hit[] = []
     for (const block of blocks) {
-      const plain = plainText(block.node)
+      const plain = plainText(block.node.content)
       for (let i = plain.indexOf(text); i >= 0; i = plain.indexOf(text, i + 1)) {
         hits.push({ block, start: i, end: i + text.length })
       }
@@ -413,14 +394,6 @@ class Editing {
       if (!(error instanceof RangeError)) throw error
       throw new Refusal(`${id} can't become a <${type.name}>: ${error.message}`)
     }
-  }
-
-  /** Adds `mark`, or with null removes marks of `type`. */
-  private setMark(from: number, to: number, type: MarkType, mark: Mark | null): void {
-    const mappedFrom = this.tr.mapping.map(from, 1)
-    const mappedTo = this.tr.mapping.map(to, -1)
-    if (mark) this.tr.addMark(mappedFrom, mappedTo, mark)
-    else this.tr.removeMark(mappedFrom, mappedTo, type)
   }
 
   private replace(from: number, to: number, content: Fragment, what: string): void {

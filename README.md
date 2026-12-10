@@ -4,7 +4,8 @@ Edit a [ProseMirror](https://prosemirror.net) document by block id, where ids co
 [articulated](https://github.com/mweidner037/articulated) `IdList`. An op names blocks by the id
 of the position where they open, so an id read earlier still means the same block after other
 edits. Each op becomes the ProseMirror steps that make it, or throws a `Refusal` whose message
-says how to fix it.
+says how to fix it. Refusals are written for an LLM that reads the document as XML (below), so
+they name blocks by id and nodes as `<tags>`.
 
 ```ts
 import { edit, Refusal } from "articulated-ops"
@@ -31,7 +32,7 @@ each element is a node named by its type, each block carries its id, attrs left 
 are left out, and object attrs are written as dotted paths (`owner.id="o1"`).
 
 ```ts
-import { findFromXml, toXml, XmlReader } from "articulated-ops/xml"
+import { toXml, XmlReader } from "articulated-ops/xml"
 
 const reader = new XmlReader({ schema, parser: new DOMParser() })
 toXml(doc, idList)

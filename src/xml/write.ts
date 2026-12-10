@@ -3,7 +3,7 @@ import type { Mark, Node as PMNode } from "prosemirror-model"
 
 import { formatElementId } from "../ids"
 import { kindOf } from "../kind"
-import { attributesXml } from "./attributes"
+import { attributesXml, ID_ATTRIBUTE } from "./attributes"
 import { escapeXml, escapeXmlAttribute } from "./escape"
 
 /**
@@ -20,7 +20,7 @@ export function toXml(doc: PMNode, idList: IdList): string {
 
 function blockXml(node: PMNode, pos: number, idList: IdList, indent: string): string {
   const name = node.type.name
-  const open = `${name} id="${escapeXmlAttribute(formatElementId(idList.at(pos)))}"${attributesXml(node.attrs, node.type.spec.attrs)}`
+  const open = `${name} ${ID_ATTRIBUTE}="${escapeXmlAttribute(formatElementId(idList.at(pos)))}"${attributesXml(node.attrs, node.type.spec.attrs)}`
   const kind = kindOf(node.type)
   if (kind === "leaf") return `${indent}<${open}/>`
   if (kind === "text") return `${indent}<${open}>${inlineXml(node)}</${name}>`

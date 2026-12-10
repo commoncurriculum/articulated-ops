@@ -196,7 +196,6 @@ describe("XmlReader", () => {
     expect(rewrite).toMatchObject({
       kind: "container",
       id: "base:0",
-      type: schema.nodes.section,
       attrs: { color: null, owner: null },
       children: [{ kind: "keep", id: "base:1" }, { kind: "new" }],
     })
@@ -236,11 +235,8 @@ describe("XmlReader", () => {
 })
 
 describe("find text copied from the XML", () => {
-  it("reads the text with each inline node as one character, then as written", () => {
-    expect(reader.find('Tom &amp; <mention name="a>b"/> <bold>hi</bold>')).toEqual([
-      "Tom & ￼ hi",
-      'Tom &amp; <mention name="a>b"/> <bold>hi</bold>',
-    ])
+  it("reads the text with each inline node as one character, or as written if it isn't XML", () => {
+    expect(reader.find('Tom &amp; <mention name="a>b"/> <bold>hi</bold>')).toBe("Tom & ￼ hi")
     expect(reader.find("plain")).toBe("plain")
     expect(reader.find("Tom & Ada")).toBe("Tom & Ada")
   })

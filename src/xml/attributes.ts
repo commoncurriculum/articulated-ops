@@ -14,7 +14,7 @@ export type AttributeFields = { readonly [name: string]: z.ZodType }
 type Written = string | Written[] | { [key: string]: Written }
 
 /** The XML's `id` is the block's ElementId, so a node attr named `id` can't be shown or written. */
-const ID_ATTRIBUTE = "id"
+export const ID_ATTRIBUTE = "id"
 
 /** An array index as JavaScript writes one: `0` or `12`, never `01`. */
 const INDEX = /^(0|[1-9]\d*)$/
