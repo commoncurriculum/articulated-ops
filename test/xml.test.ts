@@ -528,6 +528,31 @@ describe("attrs", () => {
     expect(edit(one, ids, { op: "rewrite", nodes }).steps).toEqual([])
   })
 
+  it("keeps edge whitespace split across marks under pretty-printed indentation", () => {
+    const steps = (...content: Parameters<typeof paragraph>) => {
+      const { doc: one, idList: ids } = docWithIds(section("Card", paragraph(...content)))
+      const [id] = idsOf(one, ids, "paragraph")
+      const xml = toXml(one, ids)
+      const open = `<paragraph id="${id}">`
+      const inner = xml.slice(xml.indexOf(open) + open.length, xml.lastIndexOf("</paragraph>"))
+      const nodes = reader.rewrite(`${open}\n      ${inner}\n    </paragraph>`, one, ids)
+      return edit(one, ids, { op: "rewrite", nodes }).steps
+    }
+    expect(steps(text("\n"), text(" x", ["bold"]))).toEqual([])
+    expect(steps(text("x"), text(" ", ["bold"]), text("\n"))).toEqual([])
+    expect(steps(text(" "), text("\nx", ["bold"]))).toEqual([])
+  })
+
+  it("doesn't let a comment split text", () => {
+    expect(reader.blocks("<paragraph>\n<!-- c -->\n  a</paragraph>")[0]!.textContent).toBe("a")
+  })
+
+  it("reads a long run of spaces in linear time", () => {
+    const start = performance.now()
+    reader.blocks(`<paragraph>a${" ".repeat(80000)}b</paragraph>`)
+    expect(performance.now() - start).toBeLessThan(200)
+  })
+
   it("refuses <text>, which is written as text", () => {
     expect(refused(() => reader.inline("a<text/>b", paragraph()))).toBe(
       "<text> is not a mark or an inline node",

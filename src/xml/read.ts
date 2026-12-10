@@ -211,8 +211,7 @@ export class XmlReader {
 
   private inlineFrom(parent: XmlElement, { trim, existing, holders }: InlineOptions): PMNode[] {
     const nodes = this.inlineChildren(parent, [])
-    // An inline node stands in `plain` as the placeholder, so whitespace beside it isn't at an edge.
-    if (trim) this.trimLineBreaks(nodes, plainText(existing))
+    if (trim) this.trimLineBreaks(nodes, existing)
     const text = existing.textBetween(0, existing.size)
     const placeholder = nodes.some((node) => node.textContent.includes(OBJECT_CHARACTER))
     if (placeholder && !text.includes(OBJECT_CHARACTER)) {
@@ -224,15 +223,18 @@ export class XmlReader {
     return nodes
   }
 
-  private trimLineBreaks(nodes: PMNode[], existing: string): void {
+  private trimLineBreaks(nodes: PMNode[], existing: Fragment): void {
     // Keeps the block's own edge whitespace where it sits next to the text, under any indentation.
-    const lead = /^[ \t\r\n]*/.exec(existing)![0]
-    const tail = /[ \t\r\n]*$/.exec(existing)![0]
+    const first = existing.firstChild?.isText ? existing.firstChild.text! : ""
+    const last = existing.lastChild?.isText ? existing.lastChild.text! : ""
+    const lead = /^[ \t\r\n]*/.exec(first)![0]
+    // The lookbehind starts a run only at its first character, so a long run isn't retried at each.
+    const tail = /(?<![ \t\r\n])[ \t\r\n]*$/.exec(last)![0]
     this.trimEnd(nodes, 0, /^[ \t\r\n]*\n[ \t\r\n]*/, (written) =>
-      existing.startsWith(written) ? written : written.endsWith(lead) ? lead : "",
+      first.startsWith(written) ? written : written.endsWith(lead) ? lead : "",
     )
-    this.trimEnd(nodes, nodes.length - 1, /[ \t\r\n]*\n[ \t\r\n]*$/, (written) =>
-      existing.endsWith(written) ? written : written.startsWith(tail) ? tail : "",
+    this.trimEnd(nodes, nodes.length - 1, /(?<![ \t\r\n])[ \t\r\n]*\n[ \t\r\n]*$/, (written) =>
+      last.endsWith(written) ? written : written.startsWith(tail) ? tail : "",
     )
   }
 
@@ -268,8 +270,8 @@ export class XmlReader {
         pending += child.textContent ?? ""
         continue
       }
-      flushText()
       if (!isElement(child)) continue
+      flushText()
       const markType = this.schema.marks[child.nodeName]
       if (markType) {
         const attrs = this.attributes(Array.from(child.attributes), markType)
