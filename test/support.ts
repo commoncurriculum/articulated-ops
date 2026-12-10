@@ -53,7 +53,7 @@ export const reader = new XmlReader({
   schema,
   parser,
   attrSchemas: { section: OwnerSchema },
-  newAttrs: (type) => (type.name === "section" ? { id: "new" } : {}),
+  newBlockAttrs: (type) => (type.name === "section" ? { id: "new" } : {}),
 })
 
 export const text = (value: string, marks: string[] = []) =>

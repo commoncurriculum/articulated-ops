@@ -15,6 +15,7 @@ import {
   schema,
   section,
   text,
+  title,
 } from "./support"
 
 const mention = schema.nodes.mention.create({ name: "Ada" })
@@ -157,8 +158,8 @@ describe("XmlReader", () => {
     })
   })
 
-  it("reads inline text as written, dropping line breaks at the ends when asked", () => {
-    const inline = reader.inline(' a\n   <bold>b</bold> <mention name="Ada"/> ', { trim: false })
+  it("reads inline text as written, and a block's without the line breaks at its ends", () => {
+    const inline = reader.inline(' a\n   <bold>b</bold> <mention name="Ada"/> ', paragraph())
     expect(inline.map((node) => node.toJSON())).toEqual([
       { type: "text", text: " a\n   " },
       { type: "text", text: "b", marks: [{ type: "bold" }] },
@@ -166,9 +167,12 @@ describe("XmlReader", () => {
       { type: "mention", attrs: { id: null, name: "Ada" } },
       { type: "text", text: " " },
     ])
-    expect(reader.inline("\n  a \n", { trim: true }).map((node) => node.text)).toEqual(["a"])
-    expect(reader.inline(" a ", { trim: true }).map((node) => node.text)).toEqual([" a "])
-    expect(reader.inline("\n a \n", { trim: true })[0]!.text).toBe(" a ")
+    const blockText = (xml: string) =>
+      reader.blocks(`<paragraph>${xml}</paragraph>`)[0]!.textContent
+    expect(blockText("\n  a \n")).toBe("a")
+    expect(blockText(" a ")).toBe(" a ")
+    const nbsp = String.fromCharCode(0xa0)
+    expect(blockText(`\n${nbsp}a${nbsp}\n`)).toBe(`${nbsp}a${nbsp}`)
   })
 
   it("reads a doc's own XML back as no change: spaces, line breaks and pre text included", () => {
@@ -252,10 +256,10 @@ describe("XmlReader", () => {
     expect(refused(() => reader.blocks("<divider><paragraph/></divider>"))).toBe(
       "<divider> holds no content; write it as <divider .../>",
     )
-    expect(refused(() => reader.inline("<paragraph>x</paragraph>", { trim: true }))).toBe(
+    expect(refused(() => reader.inline("<paragraph>x</paragraph>", paragraph()))).toBe(
       "<paragraph> is not a mark or an inline node",
     )
-    expect(refused(() => reader.inline("&lt;bold&gt;x", { trim: true }))).toContain(
+    expect(refused(() => reader.inline("&lt;bold&gt;x", paragraph()))).toContain(
       "escaped <bold> tag",
     )
     expect(refused(() => reader.blocks("<note><divider/></note>"))).toContain(
@@ -278,25 +282,46 @@ describe("XmlReader", () => {
     expect(rewrite('<paragraph id="base:10">&lt;bold&gt;x</paragraph>')).toContain(
       "escaped <bold> tag",
     )
-    expect(
-      refused(() => reader.inline("<footnote>&lt;bold>x</footnote>", { trim: false })),
-    ).toContain("escaped <bold> tag")
-    expect(reader.inline("&lt;bold> y", { trim: false, existing: "a <bold> x" })[0]!.text).toBe(
-      "<bold> y",
+    expect(refused(() => reader.inline("<footnote>&lt;bold>x</footnote>", paragraph()))).toContain(
+      "escaped <bold> tag",
+    )
+    expect(reader.inline("&lt;bold> y", paragraph(text("a <bold> x")))[0]!.text).toBe("<bold> y")
+    expect(reader.inline("use &lt;text> and &lt;title>", paragraph())[0]!.text).toBe(
+      "use <text> and <title>",
+    )
+    expect(reader.blocks("<code>&lt;bold>Page&lt;/bold></code>")[0]!.textContent).toBe(
+      "<bold>Page</bold>",
     )
   })
 
-  it("gives new nodes the reader's new attrs only where the XML doesn't write them", () => {
+  it("rewrites inline nodes and marks with their own XML as no change", () => {
     const fresh = new XmlReader({
       schema,
       parser,
-      newAttrs: (type) => (type.name === "mention" ? { id: "fresh" } : {}),
+      newBlockAttrs: (type) => (type.name === "section" ? { id: "fresh" } : {}),
     })
-    const [kept, made] = fresh.inline('<mention id="u1" name="Ada"/><mention name="Bo"/>', {
-      trim: false,
-    })
-    expect(kept!.attrs).toEqual({ id: "u1", name: "Ada" })
-    expect(made!.attrs).toEqual({ id: "fresh", name: "Bo" })
+    const { doc: one, idList: ids } = docWithIds(
+      section(
+        "Card",
+        paragraph(
+          schema.nodes.mention.create({ id: "42", name: "Ada" }),
+          schema.nodes.mention.create({ name: "null" }),
+          schema.text("hi", [schema.marks.comment.create({ id: "7" })]),
+        ),
+      ),
+    )
+    const body = toXml(one, ids).split("\n").slice(1, -1).join("\n")
+    expect(edit(one, ids, { op: "rewrite", nodes: fresh.rewrite(body, one, ids) }).steps).toEqual(
+      [],
+    )
+    expect(fresh.blocks("<section><title>New</title></section>")[0]!.attrs.id).toBe("fresh")
+    expect(toXml(one, ids)).toContain(`<mention id='"42"' name="Ada"/>`)
+    const numbery = schema.nodes.section.create({ color: "123" }, title("T"))
+    const { doc: two, idList: twoIds } = docWithIds(numbery)
+    const written = toXml(two, twoIds)
+      .split("\n")[1]!
+      .replace(/ id="[^"]+"/g, "")
+    expect(reader.blocks(`${written}<title>T</title></section>`)[0]!.attrs.color).toBe("123")
   })
 })
 
@@ -329,7 +354,7 @@ describe("inline nodes with content", () => {
 
   it("writes and reads their content", () => {
     expect(toXml(one, ids)).toContain(`>a ${xml} target here</paragraph>`)
-    const [read] = reader.inline(`a ${xml} target here`, { trim: true }).slice(1, 2)
+    const [read] = reader.inline(`a ${xml} target here`, paragraph()).slice(1, 2)
     expect(read.toJSON()).toEqual(one.child(0).child(1).child(1).toJSON())
   })
 

@@ -40,15 +40,17 @@ export interface XmlReaderOptions {
   parser: XmlParser
   /** The schema, such as a zod object, each node or mark type's attrs are checked by. */
   attrSchemas?: { readonly [type: string]: AttrSchema }
-  /** Attrs a new node of a type gets where the XML doesn't write them, such as a fresh id. */
-  newAttrs?: (type: NodeType) => Attrs
+  /** Attrs a new block of a type gets where the XML doesn't write them, such as a fresh id. */
+  newBlockAttrs?: (type: NodeType) => Attrs
 }
 
-export interface InlineOptions {
+interface InlineOptions {
   /** Drop line breaks at the ends, with the spaces around them: pretty-printing, not text. */
   trim: boolean
   /** The text already there, whose own edge line breaks and `<tag>`-like text are kept. */
-  existing?: string
+  existing: string
+  /** The text blocks the content goes into, whose marks and inline nodes it may hold. */
+  holders: readonly NodeType[]
 }
 
 const ELEMENT_NODE = 1
@@ -60,17 +62,28 @@ export class XmlReader {
   private readonly schema: Schema
   private readonly parser: XmlParser
   private readonly attrSchemas: { readonly [type: string]: AttrSchema }
-  private readonly newAttrs: (type: NodeType) => Attrs
+  private readonly newBlockAttrs: (type: NodeType) => Attrs
 
   constructor(options: XmlReaderOptions) {
     this.schema = options.schema
     this.parser = options.parser
     this.attrSchemas = options.attrSchemas ?? {}
-    this.newAttrs = options.newAttrs ?? (() => ({}))
+    this.newBlockAttrs = options.newBlockAttrs ?? (() => ({}))
   }
 
-  inline(source: string, options: InlineOptions): PMNode[] {
-    return this.inlineFrom(this.parse(source), options)
+  /** Inline content to go into `within`, a text block or the text blocks inside it. */
+  inline(source: string, within: PMNode): PMNode[] {
+    const holders = new Set<NodeType>()
+    if (within.isTextblock) holders.add(within.type)
+    within.descendants((node) => {
+      if (node.isTextblock) holders.add(node.type)
+      return !node.isTextblock
+    })
+    return this.inlineFrom(this.parse(source), {
+      trim: false,
+      existing: within.textContent,
+      holders: [...holders],
+    })
   }
 
   blocks(source: string): PMNode[] {
@@ -186,13 +199,13 @@ export class XmlReader {
   }
 
   private textBlockContent(element: XmlElement, type: NodeType, existing: string): PMNode[] {
-    return this.inlineFrom(element, { trim: type.whitespace !== "pre", existing })
+    return this.inlineFrom(element, { trim: type.whitespace !== "pre", existing, holders: [type] })
   }
 
-  private inlineFrom(parent: XmlElement, { trim, existing = "" }: InlineOptions): PMNode[] {
+  private inlineFrom(parent: XmlElement, { trim, existing, holders }: InlineOptions): PMNode[] {
     const nodes = this.inlineChildren(parent, [])
     if (trim) this.trimLineBreaks(nodes, existing)
-    return this.refuseEscapedTags(nodes, existing)
+    return this.refuseEscapedTags(nodes, existing, holders)
   }
 
   private trimLineBreaks(nodes: PMNode[], existing: string): void {
@@ -275,7 +288,11 @@ export class XmlReader {
           return this.blocksFrom(element)
       }
     }
-    return this.createNode(type, this.attributes(Array.from(element.attributes), type), content())
+    const attrs = {
+      ...this.newBlockAttrs(type),
+      ...this.attributes(Array.from(element.attributes), type),
+    }
+    return this.createNode(type, attrs, content())
   }
 
   private createNode(
@@ -285,19 +302,34 @@ export class XmlReader {
     marks: readonly Mark[] = [],
   ): PMNode {
     try {
-      return type.createChecked({ ...this.newAttrs(type), ...attrs }, content, marks)
+      return type.createChecked(attrs, content, marks)
     } catch (error) {
       if (!(error instanceof RangeError)) throw error
       throw new Refusal(`<${type.name}> cannot hold that content: ${error.message}`)
     }
   }
 
-  /** Text read as `<bold>` was escaped by mistake, unless the text already there holds it too. */
-  private refuseEscapedTags(nodes: PMNode[], existing: string): PMNode[] {
+  /**
+   * Text read as `<bold>`, a tag the holders could hold, was escaped by mistake, unless the text
+   * already there holds it too.
+   */
+  private refuseEscapedTags(
+    nodes: PMNode[],
+    existing: string,
+    holders: readonly NodeType[],
+  ): PMNode[] {
+    const held = (name: string) => {
+      const mark = this.schema.marks[name]
+      const node = this.schema.nodes[name]
+      return holders.some((holder) =>
+        mark
+          ? holder.allowsMarkType(mark)
+          : !!node && node.isInline && !node.isText && !!holder.contentMatch.matchType(node),
+      )
+    }
     const refuse = (text: string) => {
       for (const [tag, name] of text.matchAll(/<\/?([A-Za-z_][\w-]*)[\s/>]/g)) {
-        const known = name !== undefined && (this.schema.marks[name] || this.schema.nodes[name])
-        if (known && !existing.includes(tag)) {
+        if (name !== undefined && held(name) && !existing.includes(tag)) {
           throw new Refusal(
             `the text holds an escaped <${name}> tag; write tags as XML, not escaped (&lt;)`,
           )

@@ -141,7 +141,7 @@ describe("mark", () => {
       in: draw,
       find: "slices",
       action: "remove",
-      mark: schema.marks.bold,
+      type: schema.marks.bold,
     })
     expect(tr.doc.child(0).child(1).textContent).toBe("Draw a pizza cut into 4 slices.")
     expect(tr.doc.child(0).child(1).childCount).toBe(1)
@@ -202,7 +202,7 @@ describe("mark", () => {
         in: share,
         find: "partner",
         action: "remove",
-        mark: schema.marks.bold,
+        type: schema.marks.bold,
       }),
     ).toBe('"partner" has no <bold>')
   })

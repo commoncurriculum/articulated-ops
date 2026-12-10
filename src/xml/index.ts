@@ -1,6 +1,5 @@
 export type { AttrField, AttrSchema } from "./attributes"
 export {
-  type InlineOptions,
   type XmlElement,
   type XmlNode,
   XmlReader,

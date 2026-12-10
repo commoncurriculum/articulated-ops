@@ -42,7 +42,7 @@ export type Op =
   | { op: "replace"; in: string; find?: undefined; nth?: undefined; content: readonly PMNode[] }
   /** Adds `mark` to the found text, or removes the marks of a type from it. */
   | { op: "mark"; in: string; find: string; nth?: number; action: "add"; mark: Mark }
-  | { op: "mark"; in: string; find: string; nth?: number; action: "remove"; mark: MarkType }
+  | { op: "mark"; in: string; find: string; nth?: number; action: "remove"; type: MarkType }
   /** Sets attrs, and with `type` retypes the block, which replaces its opening and so its id. */
   | { op: "set"; blocks: readonly { id: string; type?: NodeType; attrs: Attrs }[] }
   | {
@@ -128,7 +128,7 @@ class Editing {
     const { block, start, end } = this.find(op.in, op.find, op.nth)
     const from = block.pos + 1 + start
     const to = block.pos + 1 + end
-    const type = op.action === "add" ? op.mark.type : op.mark
+    const type = op.action === "add" ? op.mark.type : op.type
     if (!block.node.type.allowsMarkType(type)) {
       throw new Refusal(`<${block.node.type.name}> can't hold <${type.name}>`)
     }
@@ -282,8 +282,9 @@ class Editing {
     if (!diff) return
 
     const at = block.pos + 1 + start
+    const inherited = commonMarks(diff.replaced)
     const middle =
-      marks === "inherit" ? diff.middle.map((unit) => unit.mark(diff.replacedMarks)) : diff.middle
+      marks === "inherit" ? diff.middle.map((unit) => unit.mark(inherited)) : diff.middle
     this.replace(
       at + diff.from,
       at + diff.to,
@@ -325,7 +326,7 @@ class Editing {
     const hits: Hit[] = []
     for (const block of blocks) {
       const { text: plain, offsets } = inlineText(block.node.content)
-      for (let i = plain.indexOf(text); i >= 0; i = plain.indexOf(text, i + 1)) {
+      for (let i = plain.indexOf(text); i >= 0; i = plain.indexOf(text, i + text.length)) {
         hits.push({ block, start: offsets[i]!, end: offsets[i + text.length]! })
       }
     }
@@ -424,7 +425,12 @@ class Editing {
 }
 
 function holdsText({ node }: Located): boolean {
-  return kindOf(node.type) === "text"
+  return node.isTextblock
+}
+
+function commonMarks(nodes: readonly PMNode[]): readonly Mark[] {
+  const [first, ...rest] = nodes
+  return (first?.marks ?? []).filter((mark) => rest.every((node) => mark.isInSet(node.marks)))
 }
 
 function contains(outer: Located, inner: Located): boolean {

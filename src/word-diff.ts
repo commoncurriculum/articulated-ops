@@ -6,8 +6,8 @@ export interface InlineDiff {
   from: number
   to: number
   middle: PMNode[]
-  /** The marks shared by the units replaced, or for an insertion, those of the unit beside it. */
-  replacedMarks: readonly Mark[]
+  /** The units replaced, or for an insertion, the unit beside it, if there is one. */
+  replaced: PMNode[]
 }
 
 /** The range of `old` to replace by whole words, and its replacement; null when nothing differs. */
@@ -27,13 +27,7 @@ export function diffInline(
     from: size(oldUnits.slice(0, prefix)),
     to: old.size - size(oldUnits.slice(oldUnits.length - suffix)),
     middle: nextUnits.slice(prefix, nextUnits.length - suffix),
-    replacedMarks:
-      replaced.length > 0
-        ? replaced.reduce<readonly Mark[]>(
-            (common, unit) => common.filter((mark) => mark.isInSet(unit.marks)),
-            replaced[0]!.marks,
-          )
-        : (beside?.marks ?? []),
+    replaced: replaced.length > 0 ? replaced : beside ? [beside] : [],
   }
 }
 
