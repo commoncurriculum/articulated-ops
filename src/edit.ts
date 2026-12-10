@@ -137,6 +137,7 @@ class Editing {
     if (!block.node.type.allowsMarkType(type)) {
       throw new Refusal(`<${block.node.type.name}> can't hold <${type.name}>`)
     }
+    if (op.action === "add") this.refuseExcludingMarks(block.node, start, end, op.mark)
     const unchanged = `"${op.find}" ${op.action === "add" ? "already has" : "has no"} <${type.name}>`
     this.mustChange(unchanged, () => {
       if (op.action === "add") this.tr.addMark(from, to, op.mark)
@@ -434,10 +435,22 @@ class Editing {
     if (failed) throw new Refusal(`can't ${what}: ${failed}`)
   }
 
+  /** ProseMirror's addMark skips text holding a mark that excludes the new one, without a word. */
+  private refuseExcludingMarks(block: PMNode, start: number, end: number, mark: Mark): void {
+    block.nodesBetween(start, end, (node) => {
+      const blocker = node.marks.find(
+        (held) => held.type.excludes(mark.type) && !mark.type.excludes(held.type),
+      )
+      if (blocker) {
+        throw new Refusal(`<${mark.type.name}> can't go on text that has <${blocker.type.name}>`)
+      }
+    })
+  }
+
   private mustChange(unchanged: string, make: () => void): void {
-    const before = this.tr.steps.length
+    const before = this.tr.doc
     make()
-    if (this.tr.steps.length === before) throw new Refusal(unchanged)
+    if (this.tr.doc.eq(before)) throw new Refusal(unchanged)
   }
 }
 

@@ -562,6 +562,13 @@ describe("attrs", () => {
     expect(
       refused(() => reader.inline('<link href="a"><link href="b">x</link></link>', paragraph())),
     ).toBe("<link> can't go inside <link>")
+    expect(refused(() => reader.inline("<verbatim><bold>x</bold></verbatim>", paragraph()))).toBe(
+      "<bold> can't go inside <verbatim>",
+    )
+    expect(refused(() => reader.inline("<bold><verbatim>x</verbatim></bold>", paragraph()))).toBe(
+      "<verbatim> can't go inside <bold>",
+    )
+    expect(reader.inline("<bold><bold>x</bold></bold>", paragraph())[0]!.marks).toHaveLength(1)
   })
 
   it("doesn't let a comment split text", () => {
@@ -571,6 +578,7 @@ describe("attrs", () => {
   it("reads a long run of spaces in linear time", () => {
     const start = performance.now()
     reader.blocks(`<paragraph>a${" ".repeat(80000)}b</paragraph>`)
+    reader.blocks(`<paragraph>a${" \n".repeat(40000)}b</paragraph>`)
     expect(performance.now() - start).toBeLessThan(200)
   })
 

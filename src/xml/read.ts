@@ -55,6 +55,9 @@ interface InlineOptions {
 }
 
 const OUTSIDE_A_BLOCK = "outside a block; wrap it in a block"
+const LEADING_SPACE = /^[ \t\r\n]*/
+// The lookbehind starts a run only at its first character, so a long run isn't retried at each.
+const TRAILING_SPACE = /(?<![ \t\r\n])[ \t\r\n]*$/
 const ELEMENT_NODE = 1
 const TEXT_NODE = 3
 const CDATA_SECTION_NODE = 4
@@ -227,13 +230,10 @@ export class XmlReader {
     // Keeps the block's own edge whitespace where it sits next to the text, under any indentation.
     const first = existing.firstChild?.isText ? existing.firstChild.text! : ""
     const last = existing.lastChild?.isText ? existing.lastChild.text! : ""
-    const lead = /^[ \t\r\n]*/.exec(first)![0]
-    // The lookbehind starts a run only at its first character, so a long run isn't retried at each.
-    const tail = /(?<![ \t\r\n])[ \t\r\n]*$/.exec(last)![0]
-    this.trimEnd(nodes, 0, /^[ \t\r\n]*\n[ \t\r\n]*/, (written) =>
-      lead.startsWith(written) ? written : lead,
-    )
-    this.trimEnd(nodes, nodes.length - 1, /(?<![ \t\r\n])[ \t\r\n]*\n[ \t\r\n]*$/, (written) =>
+    const lead = LEADING_SPACE.exec(first)![0]
+    const tail = TRAILING_SPACE.exec(last)![0]
+    this.trimEnd(nodes, 0, LEADING_SPACE, (written) => (lead.startsWith(written) ? written : lead))
+    this.trimEnd(nodes, nodes.length - 1, TRAILING_SPACE, (written) =>
       tail.endsWith(written) ? written : tail,
     )
   }
@@ -241,16 +241,18 @@ export class XmlReader {
   private trimEnd(
     nodes: PMNode[],
     index: number,
-    breaks: RegExp,
+    space: RegExp,
     kept: (written: string) => string,
   ): void {
     const node = nodes[index]
     if (!node?.isText) return
-    const match = breaks.exec(node.text!)
-    if (!match) return
-    const keep = kept(match[0])
-    if (keep === match[0]) return
-    const text = node.text!.replace(breaks, keep)
+    const match = space.exec(node.text!)!
+    const written = match[0]
+    if (!written.includes("\n")) return
+    const keep = kept(written)
+    if (keep === written) return
+    const text =
+      node.text!.slice(0, match.index) + keep + node.text!.slice(match.index + written.length)
     if (text === "") nodes.splice(index, 1)
     else nodes[index] = this.schema.text(text, node.marks)
   }
@@ -276,12 +278,9 @@ export class XmlReader {
       if (markType) {
         const attrs = this.attributes(Array.from(child.attributes), markType)
         const mark = markType.create(completeAttrs(markType, attrs))
-        const inner = mark.addToSet(marks)
-        const dropped = marks.find((outer) => !outer.isInSet(inner))
-        if (dropped) {
-          throw new Refusal(`<${child.nodeName}> can't go inside <${dropped.type.name}>`)
-        }
-        nodes.push(...this.inlineChildren(child, inner))
+        const clash = marks.find((outer) => !outer.eq(mark) && excludesEither(outer, mark))
+        if (clash) throw new Refusal(`<${child.nodeName}> can't go inside <${clash.type.name}>`)
+        nodes.push(...this.inlineChildren(child, mark.addToSet(marks)))
         continue
       }
       const nodeType = this.schema.nodes[child.nodeName]
@@ -403,4 +402,8 @@ function refuseLeafContent(element: XmlElement): void {
   if (childElements(element, `inside <${name}>, which ${rule}`).length > 0) {
     throw new Refusal(`<${name}> ${rule}`)
   }
+}
+
+function excludesEither(a: Mark, b: Mark): boolean {
+  return a.type.excludes(b.type) || b.type.excludes(a.type)
 }

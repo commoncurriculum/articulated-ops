@@ -135,6 +135,28 @@ describe("find", () => {
 })
 
 describe("mark", () => {
+  it("refuses a mark that text it covers would turn away, and lets an excluding mark replace", () => {
+    const { doc: one, idList: ids } = docWithIds(
+      section("Card", paragraph(text("hello", ["verbatim"]), text(" world", ["bold"]))),
+    )
+    const [p] = idsOf(one, ids, "paragraph")
+    const bold = schema.marks.bold.create()
+    for (const find of ["hello", "hello world"]) {
+      expect(refusal(one, ids, { op: "mark", in: p!, find, action: "add", mark: bold })).toBe(
+        "<bold> can't go on text that has <verbatim>",
+      )
+    }
+    const verbatim = schema.marks.verbatim.create()
+    const tr = edit(one, ids, { op: "mark", in: p!, find: "world", action: "add", mark: verbatim })
+    expect(tr.doc.child(0).child(1).toJSON()).toEqual(
+      paragraph(
+        text("hello", ["verbatim"]),
+        text(" ", ["bold"]),
+        text("world", ["verbatim"]),
+      ).toJSON(),
+    )
+  })
+
   it("removes marks of a type from the found text", () => {
     const tr = edit(doc, idList, {
       op: "mark",

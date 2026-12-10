@@ -35,6 +35,7 @@ export const schema = new Schema({
   },
   marks: {
     bold: {},
+    verbatim: { excludes: "_" },
     highlight: { attrs: { color: { default: "yellow" } } },
     comment: { attrs: { id: {} } },
     link: {
