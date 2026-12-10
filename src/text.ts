@@ -1,13 +1,28 @@
 import type { Fragment } from "prosemirror-model"
 
-/** How a block's plain text shows each inline node, so text offsets are positions. */
+/** How plain text shows an inline node. */
 export const OBJECT_CHARACTER = "￼"
 
-/** Inline content's text, with each inline node as one object character per position it takes. */
-export function plainText(content: Fragment): string {
+/**
+ * Inline content's text, with each inline node as one object character, and the offset into the
+ * content where each character starts, then the content's end.
+ */
+export function inlineText(content: Fragment): { text: string; offsets: number[] } {
   let text = ""
-  content.forEach((child) => {
-    text += child.isText ? child.text! : OBJECT_CHARACTER.repeat(child.nodeSize)
+  const offsets: number[] = []
+  content.forEach((child, offset) => {
+    if (child.isText) {
+      text += child.text!
+      for (let i = 0; i < child.text!.length; i++) offsets.push(offset + i)
+    } else {
+      text += OBJECT_CHARACTER
+      offsets.push(offset)
+    }
   })
-  return text
+  offsets.push(content.size)
+  return { text, offsets }
+}
+
+export function plainText(content: Fragment): string {
+  return inlineText(content).text
 }

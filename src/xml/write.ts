@@ -4,13 +4,11 @@ import type { Mark, Node as PMNode } from "prosemirror-model"
 import { formatElementId } from "../ids"
 import { kindOf } from "../kind"
 import { attributesXml, ID_ATTRIBUTE } from "./attributes"
-import { escapeXml, escapeXmlAttribute } from "./escape"
+import { escapeXml, xmlAttribute } from "./escape"
 
 /**
- * The doc as XML: one element per node, named by its type, with its marks as elements around
- * its text. Every block carries `id`, the ElementId of the position where it opens. Only
- * attributes that differ from the schema's default are written; an object or array attribute is
- * one XML attribute per leaf, named by its path (`standard.id`, `items.0.name`).
+ * The doc as XML: one element per node, named by its type, with marks around its text, each
+ * block's `id` its ElementId, and attrs written only where they differ from their default.
  */
 export function toXml(doc: PMNode, idList: IdList): string {
   const blocks: string[] = []
@@ -20,7 +18,8 @@ export function toXml(doc: PMNode, idList: IdList): string {
 
 function blockXml(node: PMNode, pos: number, idList: IdList, indent: string): string {
   const name = node.type.name
-  const open = `${name} ${ID_ATTRIBUTE}="${escapeXmlAttribute(formatElementId(idList.at(pos)))}"${attributesXml(node.attrs, node.type.spec.attrs)}`
+  const id = xmlAttribute(ID_ATTRIBUTE, formatElementId(idList.at(pos)))
+  const open = `${name}${id}${attributesXml(node.attrs, node.type)}`
   const kind = kindOf(node.type)
   if (kind === "leaf") return `${indent}<${open}/>`
   if (kind === "text") return `${indent}<${open}>${inlineXml(node)}</${name}>`
@@ -36,7 +35,7 @@ function inlineXml(block: PMNode): string {
   let xml = ""
   block.forEach((child) => {
     const name = child.type.name
-    const open = `${name}${attributesXml(child.attrs, child.type.spec.attrs)}`
+    const open = `${name}${attributesXml(child.attrs, child.type)}`
     const inner = child.isText
       ? escapeXml(child.text!)
       : child.isLeaf
@@ -49,5 +48,5 @@ function inlineXml(block: PMNode): string {
 
 function markXml(mark: Mark, inner: string): string {
   const name = mark.type.name
-  return `<${name}${attributesXml(mark.attrs, mark.type.spec.attrs)}>${inner}</${name}>`
+  return `<${name}${attributesXml(mark.attrs, mark.type)}>${inner}</${name}>`
 }

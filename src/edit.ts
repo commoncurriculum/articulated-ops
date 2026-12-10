@@ -15,7 +15,7 @@ import { refuseUnknownAttrs } from "./attrs"
 import { locateBlock, type Located } from "./ids"
 import { kindOf } from "./kind"
 import { Refusal } from "./refusal"
-import { plainText } from "./text"
+import { inlineText, plainText } from "./text"
 import { diffInline } from "./word-diff"
 
 /**
@@ -135,8 +135,19 @@ class Editing {
     const { block, start, end } = this.find(op.in, op.find, op.nth)
     const from = block.pos + 1 + start
     const to = block.pos + 1 + end
-    if (op.action === "add") this.tr.addMark(from, to, op.mark)
-    else this.tr.removeMark(from, to, op.mark)
+    const type = op.action === "add" ? op.mark.type : op.mark
+    if (!block.node.type.allowsMarkType(type)) {
+      throw new Refusal(`<${block.node.type.name}> can't hold <${type.name}>`)
+    }
+    const before = this.tr.steps.length
+    this.change(`${op.action} <${type.name}>`, () =>
+      op.action === "add" ? this.tr.addMark(from, to, op.mark) : this.tr.removeMark(from, to, type),
+    )
+    if (this.tr.steps.length === before) {
+      throw new Refusal(
+        `"${op.find}" ${op.action === "add" ? "already has" : "has no"} <${type.name}>`,
+      )
+    }
   }
 
   private setOp({ blocks }: Extract<Op, { op: "set" }>) {
@@ -279,12 +290,7 @@ class Editing {
     fillTo(pos + node.nodeSize - 1)
   }
 
-  /**
-   * Replaces the text from `start` to `end` of `block` with `inline`, changing only the whole
-   * words that differ, so unchanged words keep their ids. With `marks: "inherit"`, text is
-   * compared without marks, and the new words take the marks every character they replace had,
-   * or with nothing replaced the marks of the character before.
-   */
+  /** Changes only the whole words that differ, so unchanged words keep their ids. */
   private replaceInline(
     block: Located,
     start: number,
@@ -356,9 +362,9 @@ class Editing {
 
     const hits: Hit[] = []
     for (const block of blocks) {
-      const plain = plainText(block.node.content)
+      const { text: plain, offsets } = inlineText(block.node.content)
       for (let i = plain.indexOf(text); i >= 0; i = plain.indexOf(text, i + 1)) {
-        hits.push({ block, start: i, end: i + text.length })
+        hits.push({ block, start: offsets[i], end: offsets[i + text.length] })
       }
     }
     return hits
@@ -401,19 +407,26 @@ class Editing {
     refuseUnknownAttrs(node.type, Object.keys(attrs))
     for (const [name, value] of Object.entries(attrs)) {
       if (!isEqual(node.attrs[name], value)) {
-        this.tr.setNodeAttribute(this.tr.mapping.map(pos, 1), name, value)
+        this.change(`set ${name} on <${node.type.name}>`, () =>
+          this.tr.setNodeAttribute(this.tr.mapping.map(pos, 1), name, value),
+        )
       }
     }
   }
 
+  /** Checked first in the doc as earlier steps left it, as `setNodeMarkup` throws past them. */
   private setType({ pos }: Located, type: NodeType, attrs: Attrs, id: string): void {
     refuseUnknownAttrs(type, Object.keys(attrs))
-    try {
-      this.tr.setNodeMarkup(this.tr.mapping.map(pos, 1), type, attrs)
-    } catch (error) {
-      if (!(error instanceof RangeError)) throw error
-      throw new Refusal(`${id} can't become a <${type.name}>: ${error.message}`)
+    const mapped = this.tr.mapping.map(pos, 1)
+    const $pos = this.tr.doc.resolve(mapped)
+    const node = this.tr.doc.nodeAt(mapped)!
+    if (!$pos.parent.canReplaceWith($pos.index(), $pos.index() + 1, type)) {
+      throw new Refusal(`${id} can't become a <${type.name}> inside a <${$pos.parent.type.name}>`)
     }
+    if (!type.validContent(node.content)) {
+      throw new Refusal(`${id} can't become a <${type.name}>, which can't hold its content`)
+    }
+    this.change(`make ${id} a <${type.name}>`, () => this.tr.setNodeMarkup(mapped, type, attrs))
   }
 
   private replace(from: number, to: number, content: Fragment, what: string): void {
@@ -426,6 +439,16 @@ class Editing {
     const mappedTo = from === to ? mappedFrom : this.tr.mapping.map(to, -1)
     const result = this.tr.maybeStep(new ReplaceStep(mappedFrom, mappedTo, slice))
     if (result.failed) throw new Refusal(`can't ${what}: ${result.failed}`)
+  }
+
+  /** ProseMirror throws a RangeError for a change it can't make. */
+  private change(what: string, make: () => unknown): void {
+    try {
+      make()
+    } catch (error) {
+      if (!(error instanceof RangeError)) throw error
+      throw new Refusal(`can't ${what}: ${error.message}`)
+    }
   }
 }
 

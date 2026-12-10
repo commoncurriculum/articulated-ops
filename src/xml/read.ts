@@ -17,10 +17,7 @@ import { Refusal } from "../refusal"
 import { plainText } from "../text"
 import { type AttributeFields, ID_ATTRIBUTE, readAttributes, visibleDefaults } from "./attributes"
 
-/**
- * A DOMParser, or on a server xmldom's, which throws on XML that isn't well-formed. Its document
- * element is read through the DOM Element API, which xmldom's types don't declare as such.
- */
+/** A DOMParser or xmldom's; `object`, as xmldom's types don't declare a DOM Element. */
 export interface XmlParser {
   parseFromString(source: string, type: "text/xml"): { documentElement: object | null }
 }
@@ -35,10 +32,8 @@ export interface XmlReaderOptions {
 }
 
 export interface InlineOptions {
-  /** Drop line breaks at the ends, and the spaces around them; replacing found words doesn't. */
+  /** Drop line breaks at the ends, with the spaces around them: pretty-printing, not text. */
   trim: boolean
-  /** The block's `whitespace`: in "pre", text is kept exactly as written. */
-  whitespace?: "pre" | "normal"
 }
 
 const ELEMENT_NODE = 1
@@ -105,10 +100,7 @@ export class XmlReader {
     return plainText(Fragment.from(this.inlineFrom(root, { trim: false })))
   }
 
-  /**
-   * Written attributes as typed attrs. An attr with a zod field is read by it; any other is
-   * typed like its value in `current`, or else like its default.
-   */
+  /** Written attributes as typed attrs, typed like their value in `current`, or their default. */
   attributes(
     attributes: Iterable<{ name: string; value: string }>,
     type: NodeType | MarkType,
@@ -152,7 +144,7 @@ export class XmlReader {
     }
     const written = Array.from(element.attributes).filter(({ name }) => name !== ID_ATTRIBUTE)
     const attrs = {
-      ...visibleDefaults(type.spec.attrs),
+      ...visibleDefaults(type),
       ...this.attributes(written, type, current.attrs),
     }
     const kind = kindOf(type)
@@ -162,7 +154,7 @@ export class XmlReader {
     }
     if (kind === "text") {
       const inline = this.refuseEscapedTags(
-        this.inlineFrom(element, { trim: true, whitespace: type.whitespace }),
+        this.inlineFrom(element, { trim: type.whitespace !== "pre" }),
         current.textContent,
       )
       return { kind, id, attrs, inline }
@@ -183,22 +175,11 @@ export class XmlReader {
     return { kind: "container", id, attrs, children }
   }
 
-  /**
-   * Line breaks at the ends are pretty-printing. Elsewhere a line break with the spaces around it
-   * is one space, as ProseMirror reads HTML, unless `whitespace` is "pre".
-   */
-  private inlineFrom(parent: Element, { trim, whitespace }: InlineOptions): PMNode[] {
-    const pre = whitespace === "pre"
+  /** Text as written, as `toXml` writes it; with `trim`, line breaks at the ends are dropped. */
+  private inlineFrom(parent: Element, { trim }: InlineOptions): PMNode[] {
     const nodes = this.inlineChildren(parent, [])
-    if (pre) return nodes
     if (trim) this.trimLineBreaks(nodes)
-    return this.collapseLineBreaks(nodes)
-  }
-
-  private collapseLineBreaks(nodes: PMNode[]): PMNode[] {
-    return nodes.map((node) =>
-      node.isText ? this.schema.text(node.text!.replace(/\s*\n\s*/g, " "), node.marks) : node,
-    )
+    return nodes
   }
 
   private trimLineBreaks(nodes: PMNode[]): void {
@@ -245,9 +226,7 @@ export class XmlReader {
           throw new Refusal(`<${element.nodeName}> is not a mark or an inline node`)
         }
         if (nodeType.isLeaf) refuseLeafContent(element)
-        const content = nodeType.isLeaf
-          ? []
-          : this.inlineFrom(element, { trim: false, whitespace: nodeType.whitespace })
+        const content = nodeType.isLeaf ? [] : this.inlineFrom(element, { trim: false })
         nodes.push(
           this.createNode(nodeType, this.attributes(element.attributes, nodeType), content, marks),
         )
@@ -283,7 +262,7 @@ export class XmlReader {
         return []
       case "text":
         return this.refuseEscapedTags(
-          this.inlineFrom(element, { trim: true, whitespace: type.whitespace }),
+          this.inlineFrom(element, { trim: type.whitespace !== "pre" }),
           "",
         )
       case "container":

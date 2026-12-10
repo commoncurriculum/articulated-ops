@@ -18,8 +18,9 @@ try {
 }
 ```
 
-The package ships TypeScript source, so the app's bundler compiles it. ProseMirror, articulated
-and zod are peer dependencies: the app's own copies are used, so nodes and steps stay one type.
+The package ships TypeScript source, so the app's bundler compiles it. ProseMirror and
+articulated are peer dependencies: the app's own copies are used, so nodes and steps stay one
+type. zod is an optional one, for the attr schemas `XmlReader` can check attrs with.
 
 Ops: `replace`, `mark`, `set`, `insert`, `delete`, `split`, `join`, `rewrite`. Their shapes are
 the `Op` type in `src/edit.ts`.
@@ -29,7 +30,7 @@ the `Op` type in `src/edit.ts`.
 `articulated-ops/xml` writes a document as XML, which costs an LLM far fewer tokens than
 ProseMirror JSON, and reads the nodes an op takes back from XML. The XML is the JSON one for one:
 each element is a node named by its type, each block carries its id, attrs left at their default
-are left out, and object attrs are written as dotted paths (`owner.id="o1"`).
+are left out, and an attr that isn't text is written as its JSON (`owner='{"id":"o1"}'`).
 
 ```ts
 import { toXml, XmlReader } from "articulated-ops/xml"

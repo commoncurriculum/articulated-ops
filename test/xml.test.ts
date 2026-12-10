@@ -36,13 +36,13 @@ const { doc, idList } = docWithIds(
 )
 
 describe("toXml", () => {
-  it("writes each block with its id, attrs that aren't defaults as dotted paths, and marks around text", () => {
+  it("writes each block with its id, attrs that aren't defaults as text or JSON, and marks around text", () => {
     expect(toXml(doc, idList)).toBe(
       [
         "<doc>",
-        '  <section id="base:0" color="red" owner.id="o1" owner.since="3">',
+        `  <section id="base:0" color="red" owner='{"id":"o1","since":3}'>`,
         '    <title id="base:1">Warm-up</title>',
-        '    <paragraph id="base:10" tags.0="a" tags.1="b">Tom &amp; <mention name="Ada"/> &lt;say&gt; <bold><highlight color="blue">hi</highlight></bold></paragraph>',
+        `    <paragraph id="base:10" tags='["a","b"]'>Tom &amp; <mention name="Ada"/> &lt;say&gt; <bold><highlight color="blue">hi</highlight></bold></paragraph>`,
         '    <note id="base:28">',
         '      <paragraph id="base:29">Inside.</paragraph>',
         "    </note>",
@@ -66,18 +66,10 @@ describe("toXml", () => {
 })
 
 describe("XmlReader", () => {
-  it("reads attrs by their zod field, or typed like their default", () => {
+  it("reads attrs as JSON where they are, checked by their zod field, or typed like their default", () => {
     expect(
-      reader.attributes(
-        [
-          { name: "owner.since", value: "4" },
-          { name: "owner.id", value: "x" },
-        ],
-        schema.nodes.section,
-      ),
-    ).toEqual({
-      owner: { id: "x", since: 4 },
-    })
+      reader.attributes([{ name: "owner", value: '{"id":"x","since":4}' }], schema.nodes.section),
+    ).toEqual({ owner: { id: "x", since: 4 } })
     expect(reader.attributes([{ name: "level", value: "3" }], schema.nodes.heading)).toEqual({
       level: 3,
     })
@@ -95,35 +87,16 @@ describe("XmlReader", () => {
         ),
       )
     expect(refusedAttrs([["id", "x"]])).toBe('<section> has no attribute "id"')
-    expect(refusedAttrs([["__proto__.polluted", "x"]])).toContain('has no attribute "__proto__"')
-    expect(
-      refusedAttrs([
-        ["owner.since", "soon"],
-        ["owner.id", "x"],
-      ]),
-    ).toContain("section owner.since is invalid")
+    expect(refusedAttrs([["__proto__", "x"]])).toBe('<section> has no attribute "__proto__"')
+    expect(refusedAttrs([["owner", '{"id":"x","since":"soon"}']])).toBe(
+      "section owner.since is invalid: Invalid input: expected number, received string",
+    )
     expect(refusedAttrs([["level", "high"]], schema.nodes.heading)).toBe(
       'heading level is a number, not "high"',
     )
-    expect(refusedAttrs([["tags.1", "a"]], schema.nodes.paragraph)).toBe(
-      "<paragraph> tags skips an index; number its items from 0",
+    expect(refusedAttrs([["tags", "a"]], schema.nodes.paragraph)).toBe(
+      "paragraph tags is an array, written as JSON",
     )
-    expect(
-      refusedAttrs(
-        [
-          ["tags.0", "a"],
-          ["tags.x", "b"],
-        ],
-        schema.nodes.paragraph,
-      ),
-    ).toContain("doesn't fit the other attributes")
-    expect(
-      refusedAttrs([
-        ["color", "a"],
-        ["color", "b"],
-      ]),
-    ).toBe("<section> color is written twice")
-    expect(refusedAttrs([["my color", "a"]])).toContain(`can't have an attribute named "my color"`)
   })
 
   it("reads its own XML back unchanged, with no zod fields to type the attrs", () => {
@@ -167,9 +140,13 @@ describe("XmlReader", () => {
     })
     const [made] = plainReader.blocks('<figure width="300" alt="42" caption="7">x</figure>')
     expect(made.attrs).toMatchObject({ width: 300, alt: 42, caption: "7" })
+    const named = plain.nodes.mention.create({ name: "null" })
+    expect(
+      plainReader.attributes([{ name: "name", value: "null" }], plain.nodes.mention, named.attrs),
+    ).toEqual({ name: "null" })
   })
 
-  it("reads a zod field whose shape it can't follow, such as a union, by guessing", () => {
+  it("reads a zod field as JSON first, then as text", () => {
     const unionReader = new XmlReader({
       schema,
       parser,
@@ -180,23 +157,20 @@ describe("XmlReader", () => {
     })
   })
 
-  it("reads inline content, joining line breaks into spaces and dropping them at the ends when asked", () => {
+  it("reads inline text as written, dropping line breaks at the ends when asked", () => {
     const inline = reader.inline(' a\n   <bold>b</bold> <mention name="Ada"/> ', { trim: false })
     expect(inline.map((node) => node.toJSON())).toEqual([
-      { type: "text", text: " a " },
+      { type: "text", text: " a\n   " },
       { type: "text", text: "b", marks: [{ type: "bold" }] },
       { type: "text", text: " " },
-      { type: "mention", attrs: { name: "Ada" } },
+      { type: "mention", attrs: { id: null, name: "Ada" } },
       { type: "text", text: " " },
     ])
     expect(reader.inline("\n  a \n", { trim: true }).map((node) => node.text)).toEqual(["a"])
     expect(reader.inline(" a ", { trim: true }).map((node) => node.text)).toEqual([" a "])
-    expect(
-      reader.inline("\nif (x) {\n  y()\n}", { trim: true, whitespace: "pre" }).map((n) => n.text),
-    ).toEqual(["\nif (x) {\n  y()\n}"])
   })
 
-  it("reads a doc's own XML back as no change, spaces at the ends and pre text included", () => {
+  it("reads a doc's own XML back as no change: spaces, line breaks and pre text included", () => {
     const pre = new Schema({
       nodes: {
         doc: { content: "block+" },
@@ -208,21 +182,36 @@ describe("XmlReader", () => {
     const preReader = new XmlReader({ schema: pre, parser })
     const one = pre.nodes.doc.create(null, [
       pre.nodes.paragraph.create(null, pre.text(" hi there ")),
+      pre.nodes.paragraph.create(null, pre.text("a\nb")),
       pre.nodes.code.create(null, pre.text("\nif (x) {\n  y()\n}\n")),
     ])
     const ids = IdList.new().insertAfter(null, { bunchId: "b", counter: 0 }, one.content.size)
     const body = toXml(one, ids).split("\n").slice(1, -1).join("\n")
     const tr = edit(one, ids, { op: "rewrite", nodes: preReader.rewrite(body, one, ids) })
     expect(tr.steps).toEqual([])
+    const code = toXml(one, ids).match(/<code id="([^"]+)"/)![1]
+    const found = edit(one, ids, {
+      op: "replace",
+      in: code,
+      find: preReader.find("{\n  y()"),
+      content: [pre.text("{\n  z()")],
+    })
+    expect(found.doc.child(2).textContent).toBe("\nif (x) {\n  z()\n}\n")
   })
 
-  it("writes an object attr whose keys a path can't hold as JSON, and reads it back", () => {
-    const owner = { "a.b": 1, "c d": [2], "0": "x" }
+  it("writes an object attr with any keys as JSON, and an id on an inline node or mark, and reads them back", () => {
+    const owner = { "a.b": 1, "c d": [2], "0": "x", q: `it's "quoted"` }
     const { doc: one, idList: ids } = docWithIds(
-      schema.nodes.section.create({ id: "s", color: owner }, [schema.nodes.title.create()]),
+      schema.nodes.section.create({ id: "s", color: owner }, [
+        schema.nodes.title.create(),
+        paragraph(
+          schema.text("hi", [schema.marks.comment.create({ id: "c1" })]),
+          schema.nodes.mention.create({ id: "u1", name: "Ada" }),
+        ),
+      ]),
     )
     const xml = toXml(one, ids)
-    expect(xml).toContain(`color="${JSON.stringify(owner).replaceAll('"', "&quot;")}"`)
+    expect(xml).toContain(`<comment id="c1">hi</comment><mention id="u1" name="Ada"/>`)
     const body = xml.split("\n").slice(1, -1).join("\n")
     expect(edit(one, ids, { op: "rewrite", nodes: reader.rewrite(body, one, ids) }).steps).toEqual(
       [],
@@ -332,6 +321,18 @@ describe("inline nodes with content", () => {
     expect(tr.doc.child(0).child(1).child(1).toJSON()).toEqual(text("X", ["bold"]).toJSON())
   })
 
+  it("counts one as one character, so a find can't land inside it", () => {
+    const [only] = idsOf(one, ids, "paragraph")
+    expect(
+      edit(one, ids, { op: "replace", in: only, find: "a ￼ t", content: [text("b t")] })
+        .doc.child(0)
+        .child(1).textContent,
+    ).toBe("b target here")
+    expect(
+      refused(() => edit(one, ids, { op: "replace", in: only, find: "￼", nth: 2, content: [] })),
+    ).toBe('"￼" appears 1 times, so there is no match 2')
+  })
+
   it("finds text after them, and finds them as copied from the XML", () => {
     const [only] = [...toXml(one, ids).matchAll(/<paragraph id="([^"]+)"/g)].map((m) => m[1])
     const tr = edit(one, ids, {
@@ -354,9 +355,9 @@ describe("inline nodes with content", () => {
   })
 })
 
-it("reads null as null for any attr, as toXml writes it", () => {
+it("reads null as null for an attr that isn't text, as toXml writes it", () => {
   expect(reader.attributes([{ name: "name", value: "null" }], schema.nodes.mention)).toEqual({
-    name: null,
+    name: "null",
   })
   expect(reader.attributes([{ name: "level", value: "null" }], schema.nodes.heading)).toEqual({
     level: null,

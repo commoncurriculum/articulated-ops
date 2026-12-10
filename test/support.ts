@@ -22,14 +22,20 @@ export const schema = new Schema({
     heading: { content: "inline*", group: "block", attrs: { level: { default: 2 } } },
     note: { content: "paragraph+", group: "block" },
     pair: { content: "paragraph paragraph", group: "block" },
+    code: { content: "text*", marks: "", group: "block" },
     divider: { group: "block" },
     text: { group: "inline" },
-    mention: { group: "inline", inline: true, attrs: { name: { default: "" } } },
+    mention: {
+      group: "inline",
+      inline: true,
+      attrs: { id: { default: null }, name: { default: "" } },
+    },
     footnote: { group: "inline", inline: true, content: "text*" },
   },
   marks: {
     bold: {},
     highlight: { attrs: { color: { default: "yellow" } } },
+    comment: { attrs: { id: {} } },
   },
 })
 

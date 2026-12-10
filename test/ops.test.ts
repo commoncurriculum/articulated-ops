@@ -170,6 +170,40 @@ describe("mark", () => {
       }),
     ).toContain(`"Tom & Jerry" is not in ${share}`)
   })
+
+  it("refuses a mark that would change nothing: not allowed there, already on, or not on", () => {
+    const { doc: one, idList: ids } = docWithIds(
+      section("Card", schema.nodes.code.create(null, schema.text("x = 1"))),
+    )
+    const [code] = idsOf(one, ids, "code")
+    expect(
+      refusal(one, ids, {
+        op: "mark",
+        in: code,
+        find: "x",
+        action: "add",
+        mark: schema.marks.bold.create(),
+      }),
+    ).toBe("<code> can't hold <bold>")
+    expect(
+      refusal(doc, idList, {
+        op: "mark",
+        in: draw,
+        find: "slices",
+        action: "add",
+        mark: schema.marks.bold.create(),
+      }),
+    ).toBe('"slices" already has <bold>')
+    expect(
+      refusal(doc, idList, {
+        op: "mark",
+        in: share,
+        find: "partner",
+        action: "remove",
+        mark: schema.marks.bold,
+      }),
+    ).toBe('"partner" has no <bold>')
+  })
 })
 
 describe("set", () => {
@@ -212,7 +246,13 @@ describe("set", () => {
         op: "set",
         blocks: [{ id: share, type: schema.nodes.divider, attrs: {} }],
       }),
-    ).toContain("can't become a <divider>")
+    ).toBe(`${share} can't become a <divider>, which can't hold its content`)
+    expect(
+      refusal(doc, idList, {
+        op: "set",
+        blocks: [{ id: warmUpTitle, type: schema.nodes.heading, attrs: {} }],
+      }),
+    ).toBe(`${warmUpTitle} can't become a <heading> inside a <section>`)
   })
 
   it("refuses an attr the type doesn't have, and a block set twice", () => {
@@ -355,7 +395,7 @@ describe("rewrite", () => {
       blocks: [{ id: warmUp, attrs: { color: "red" } }],
     }).doc
     const nodes = reader.rewrite(
-      `<section id="${warmUp}" owner.id="o1"><keep id="${warmUpTitle}"/></section>`,
+      `<section id="${warmUp}" owner='{"id":"o1"}'><keep id="${warmUpTitle}"/></section>`,
       colored,
       idList,
     )
