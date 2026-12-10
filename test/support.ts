@@ -1,10 +1,10 @@
-import { DOMParser as XmlDomParser } from "@xmldom/xmldom"
 import { IdList } from "articulated"
 import { type Node as PMNode, Schema } from "prosemirror-model"
+import type { Transform } from "prosemirror-transform"
 import * as z from "zod"
 
 import { edit, type Op, Refusal } from "../src"
-import { toXml, XmlReader, type XmlParser } from "../src/xml"
+import { Xml } from "../src/xml"
 
 /**
  * Sections that must open with a title, like a card, notes that hold only paragraphs, pairs that
@@ -49,16 +49,10 @@ export const OwnerSchema = z.object({
   owner: z.object({ id: z.string(), since: z.number().optional() }).nullable().default(null),
 })
 
-export const parser = new XmlDomParser({
-  onError: (level: string, message: string) => {
-    if (level !== "warning") throw new Error(message)
-  },
-}) satisfies XmlParser
-
-export const reader = new XmlReader({
+export const xml = new Xml({
   schema,
-  parser,
   attrSchemas: { section: OwnerSchema },
+  attrFormats: { section: { owner: "json" } },
   newBlockAttrs: (type) =>
     type.name === "section" ? { id: "new" } : type.name === "stamp" ? { serial: "fresh" } : {},
 })
@@ -81,9 +75,26 @@ export function docWithIds(...sections: PMNode[]): { doc: PMNode; idList: IdList
   return { doc, idList }
 }
 
-/** The ids `toXml` shows for each element named `tag`, in order. */
+export function lessonDoc() {
+  const { doc, idList } = docWithIds(
+    section(
+      "Warm-up",
+      paragraph(text("Draw a pizza cut into 4 "), text("slices", ["bold"]), text(".")),
+      paragraph(text("Share with a partner.")),
+    ),
+    section("Practice", paragraph(text("Page 3."))),
+  )
+  const [warmUp = "", practice = ""] = idsOf(doc, idList, "section")
+  const [draw = "", share = "", page = ""] = idsOf(doc, idList, "paragraph")
+  const [warmUpTitle = ""] = idsOf(doc, idList, "title")
+  return { doc, idList, warmUp, practice, draw, share, page, warmUpTitle }
+}
+
+/** The ids `xml.write` shows for each element named `tag`, in order. */
 export function idsOf(doc: PMNode, idList: IdList, tag: string): string[] {
-  return [...toXml(doc, idList).matchAll(new RegExp(`<${tag} id="([^"]+)"`, "g"))].map((m) => m[1])
+  return [...xml.write(doc, idList).matchAll(new RegExp(`<${tag} id="([^"]+)"`, "g"))].map(
+    (m) => m[1],
+  )
 }
 
 /** The message of the Refusal `run` throws. */
@@ -99,4 +110,36 @@ export function refused(run: () => unknown): string {
 
 export function refusal(doc: PMNode, idList: IdList, op: Op): string {
   return refused(() => edit(doc, idList, op))
+}
+
+/** Advances `idList` through every ProseMirror step in `tr` so surviving positions keep their ids. */
+export function applyTransform(idList: IdList, tr: Transform, bunchId = "edit"): IdList {
+  let ids = idList
+  let counter = (ids.maxCounter(bunchId) ?? -1) + 1
+  for (const map of tr.mapping.maps) {
+    map.forEach((oldStart, oldEnd, newStart, newEnd) => {
+      const deleted = oldEnd - oldStart
+      const inserted = newEnd - newStart
+      if (deleted > 0) ids = ids.deleteRange(newStart, newStart + deleted)
+      if (inserted > 0) {
+        const after = newStart === 0 ? null : ids.at(newStart - 1)
+        ids = ids.insertAfter(after, { bunchId, counter }, inserted)
+        counter += inserted
+      }
+    })
+  }
+  return ids
+}
+
+export function apply(
+  state: { doc: PMNode; idList: IdList },
+  op: Op,
+  bunchId = "edit",
+): { doc: PMNode; idList: IdList; tr: Transform } {
+  const tr = edit(state.doc, state.idList, op)
+  const idList = applyTransform(state.idList, tr, bunchId)
+  if (idList.length !== tr.doc.content.size) {
+    throw new Error(`IdList length ${idList.length} != doc size ${tr.doc.content.size}`)
+  }
+  return { doc: tr.doc, idList, tr }
 }
