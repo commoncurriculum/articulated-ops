@@ -30,7 +30,9 @@ the `Op` type in `src/edit.ts`.
 `articulated-ops/xml` writes a document as XML, which costs an LLM far fewer tokens than
 ProseMirror JSON, and reads the nodes an op takes back from XML. The XML is the JSON one for one:
 each element is a node named by its type, each block carries its id, attrs left at their default
-are left out, and an attr that isn't text is written as its JSON (`owner='{"id":"o1"}'`).
+are left out, and an attr that isn't text is written as its JSON (`owner='{"id":"o1"}'`). Text
+in a block that isn't `whitespace: "pre"` may be pretty-printed: line breaks at its ends are
+dropped when read, unless the block already has them there.
 
 ```ts
 import { toXml, XmlReader } from "articulated-ops/xml"

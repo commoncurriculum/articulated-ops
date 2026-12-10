@@ -2,37 +2,40 @@ import { isEqual } from "lodash-es"
 import { type Attrs, type MarkType, NodeType } from "prosemirror-model"
 import type * as z from "zod"
 
-import { refuseUnknownAttrs } from "../attrs"
+import { type AttrSpecs, attrSpecs, refuseUnknownAttrs } from "../attrs"
 import { Refusal } from "../refusal"
 import { xmlAttribute } from "./escape"
 
 /** The zod field each attr is checked by, where it has one. */
 export type AttributeFields = { readonly [name: string]: z.ZodType }
 
-/** A block's `id` in the XML is its ElementId, so a block attr named `id` can't be shown or written. */
 export const ID_ATTRIBUTE = "id"
 
-function hidesId(type: NodeType | MarkType): boolean {
-  return type instanceof NodeType && !type.isInline
+/** A block's `id` in the XML is its ElementId, so a block attr named `id` is neither shown nor read. */
+function visibleSpecs(type: NodeType | MarkType): AttrSpecs {
+  const specs = attrSpecs(type)
+  if (!(type instanceof NodeType) || type.isInline) return specs
+  return Object.fromEntries(Object.entries(specs).filter(([name]) => name !== ID_ATTRIBUTE))
 }
 
 /** What an attribute left out of the XML means: its default. */
 export function visibleDefaults(type: NodeType | MarkType): Record<string, unknown> {
-  const specs: { [name: string]: { default?: unknown } } = type.spec.attrs ?? {}
+  const specs = visibleSpecs(type)
   return Object.fromEntries(
-    Object.keys(specs)
-      .filter((name) => !(hidesId(type) && name === ID_ATTRIBUTE) && "default" in specs[name])
-      .map((name) => [name, specs[name].default]),
+    Object.entries(specs)
+      .filter(([, spec]) => Object.hasOwn(spec, "default"))
+      .map(([name, spec]) => [name, spec.default]),
   )
 }
 
 /** The attrs that differ from their default, as XML attributes: text as it is, anything else as JSON. */
 export function attributesXml(attrs: Attrs, type: NodeType | MarkType): string {
+  const specs = visibleSpecs(type)
   const defaults = visibleDefaults(type)
   return Object.keys(attrs)
     .sort()
-    .filter((name) => !(hidesId(type) && name === ID_ATTRIBUTE))
-    .filter((name) => !(name in defaults && isEqual(defaults[name], attrs[name])))
+    .filter((name) => Object.hasOwn(specs, name))
+    .filter((name) => !(Object.hasOwn(defaults, name) && isEqual(defaults[name], attrs[name])))
     .map((name) => {
       const value = attrs[name]
       return xmlAttribute(name, typeof value === "string" ? value : JSON.stringify(value))
@@ -40,24 +43,18 @@ export function attributesXml(attrs: Attrs, type: NodeType | MarkType): string {
     .join("")
 }
 
-/**
- * Written attributes as typed attrs. Text is JSON where that fits the attr: its current value or
- * default says which to try first, and its zod field, if it has one, has the last word.
- */
+/** An attr's current value or default says whether to try its text as JSON first; zod decides. */
 export function readAttributes(
   attributes: Iterable<{ name: string; value: string }>,
   type: NodeType | MarkType,
   fields: AttributeFields,
   current: Attrs = {},
 ): Attrs {
-  const specs: { [name: string]: { default?: unknown } } = type.spec.attrs ?? {}
+  const specs = visibleSpecs(type)
   const attrs: Record<string, unknown> = {}
   for (const { name, value } of Array.from(attributes)) {
-    if (hidesId(type) && name === ID_ATTRIBUTE) {
-      throw new Refusal(`<${type.name}> has no attribute "${name}"`)
-    }
-    refuseUnknownAttrs(type, [name])
-    const sample = Object.hasOwn(current, name) ? current[name] : specs[name].default
+    refuseUnknownAttrs(type, [name], specs)
+    const sample = Object.hasOwn(current, name) ? current[name] : specs[name]?.default
     const json = parsedJson(value)
     const readings =
       typeof sample === "string" ? [value, ...json] : json.length > 0 ? [...json, value] : [value]
@@ -87,7 +84,7 @@ function checked(
   const results = readings.map((reading) => field.safeParse(reading))
   const passed = results.find((result) => result.success)
   if (passed) return passed.data
-  const issue = results[0].error?.issues[0]
+  const issue = results[0]?.error?.issues[0]
   const message = issue?.message ?? "invalid"
   if (issue?.path.length) {
     throw new Refusal(`${owner} ${[name, ...issue.path].join(".")} is invalid: ${message}`)

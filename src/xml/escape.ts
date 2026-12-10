@@ -1,21 +1,23 @@
-export function escapeXml(value: string): string {
-  return value
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
+const ENTITIES: { readonly [char: string]: string } = {
+  "&": "&amp;",
+  "<": "&lt;",
+  ">": "&gt;",
+  '"': "&quot;",
+  "'": "&apos;",
 }
 
-/**
- * ` name="value"`, in single quotes when the value holds double quotes, so JSON needs no
- * escaping. A literal tab or line break is escaped, as XML parsers turn one into a space.
- */
+/** XML parsers turn a literal `\r` into `\n`, and one in an attribute into a space, as with `\t\n`. */
+function escape(value: string, special: RegExp): string {
+  return value.replace(special, (char) => ENTITIES[char] ?? `&#${char.charCodeAt(0)};`)
+}
+
+/** Text as XML: `>` only after `]]`, where it would close a CDATA section. */
+export function xmlText(value: string): string {
+  return escape(value, /[&<\r]|(?<=\]\])>/g)
+}
+
+/** ` name="value"`, in single quotes when the value holds double quotes, so JSON needs no escaping. */
 export function xmlAttribute(name: string, value: string): string {
   const quote = value.includes('"') ? "'" : '"'
-  const escaped = value
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replaceAll(quote, quote === '"' ? "&quot;" : "&apos;")
-    .replace(/[\t\n\r]/g, (char) => `&#${char.charCodeAt(0)};`)
-  return ` ${name}=${quote}${escaped}${quote}`
+  return ` ${name}=${quote}${escape(value, new RegExp(`[&<${quote}\\t\\n\\r]`, "g"))}${quote}`
 }

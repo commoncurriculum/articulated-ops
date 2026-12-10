@@ -1,7 +1,7 @@
 import type { Transform } from "prosemirror-transform"
 import { describe, expect, it } from "vitest"
 
-import { blockIds, edit } from "../src"
+import { blockIds, edit, Refusal } from "../src"
 import {
   docWithIds,
   idsOf,
@@ -219,10 +219,19 @@ describe("set", () => {
     expect(tr.doc.child(1).attrs.color).toBe("blue")
   })
 
-  it("makes no step for an attr already at the value", () => {
-    expect(
-      edit(doc, idList, { op: "set", blocks: [{ id: warmUp, attrs: { color: null } }] }).steps,
-    ).toEqual([])
+  it("refuses a set or replace that changes nothing", () => {
+    expect(() =>
+      edit(doc, idList, { op: "set", blocks: [{ id: warmUp, attrs: { color: null } }] }),
+    ).toThrow(new Refusal(`${warmUp} already has that type and those attributes`))
+    expect(() =>
+      edit(doc, idList, {
+        op: "set",
+        blocks: [{ id: warmUp, type: schema.nodes.section, attrs: {} }],
+      }),
+    ).toThrow(new Refusal(`${warmUp} already has that type and those attributes`))
+    expect(() =>
+      edit(doc, idList, { op: "replace", in: share, find: "partner", content: [text("partner")] }),
+    ).toThrow(new Refusal("the text already reads that"))
   })
 
   it("retypes a block, keeping the attrs its new type has", () => {

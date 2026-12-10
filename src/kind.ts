@@ -1,6 +1,5 @@
 import type { NodeType } from "prosemirror-model"
 
-/** What a block holds: inline content, other blocks, or nothing. */
 export type Kind = "text" | "container" | "leaf"
 
 export function kindOf(type: NodeType): Kind {

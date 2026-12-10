@@ -4,7 +4,7 @@ import type { Mark, Node as PMNode } from "prosemirror-model"
 import { formatElementId } from "../ids"
 import { kindOf } from "../kind"
 import { attributesXml, ID_ATTRIBUTE } from "./attributes"
-import { escapeXml, xmlAttribute } from "./escape"
+import { xmlAttribute, xmlText } from "./escape"
 
 /**
  * The doc as XML: one element per node, named by its type, with marks around its text, each
@@ -37,7 +37,7 @@ function inlineXml(block: PMNode): string {
     const name = child.type.name
     const open = `${name}${attributesXml(child.attrs, child.type)}`
     const inner = child.isText
-      ? escapeXml(child.text!)
+      ? xmlText(child.text!)
       : child.isLeaf
         ? `<${open}/>`
         : `<${open}>${inlineXml(child)}</${name}>`

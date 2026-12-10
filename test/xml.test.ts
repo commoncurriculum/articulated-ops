@@ -42,7 +42,7 @@ describe("toXml", () => {
         "<doc>",
         `  <section id="base:0" color="red" owner='{"id":"o1","since":3}'>`,
         '    <title id="base:1">Warm-up</title>',
-        `    <paragraph id="base:10" tags='["a","b"]'>Tom &amp; <mention name="Ada"/> &lt;say&gt; <bold><highlight color="blue">hi</highlight></bold></paragraph>`,
+        `    <paragraph id="base:10" tags='["a","b"]'>Tom &amp; <mention name="Ada"/> &lt;say> <bold><highlight color="blue">hi</highlight></bold></paragraph>`,
         '    <note id="base:28">',
         '      <paragraph id="base:29">Inside.</paragraph>',
         "    </note>",
@@ -183,6 +183,9 @@ describe("XmlReader", () => {
     const one = pre.nodes.doc.create(null, [
       pre.nodes.paragraph.create(null, pre.text(" hi there ")),
       pre.nodes.paragraph.create(null, pre.text("a\nb")),
+      pre.nodes.paragraph.create(null, pre.text("hi\n")),
+      pre.nodes.paragraph.create(null, pre.text("\nlead")),
+      pre.nodes.paragraph.create(null, pre.text("a\rb")),
       pre.nodes.code.create(null, pre.text("\nif (x) {\n  y()\n}\n")),
     ])
     const ids = IdList.new().insertAfter(null, { bunchId: "b", counter: 0 }, one.content.size)
@@ -196,7 +199,8 @@ describe("XmlReader", () => {
       find: preReader.find("{\n  y()"),
       content: [pre.text("{\n  z()")],
     })
-    expect(found.doc.child(2).textContent).toBe("\nif (x) {\n  z()\n}\n")
+    expect(found.doc.child(5).textContent).toBe("\nif (x) {\n  z()\n}\n")
+    expect(preReader.blocks("<paragraph>\n  hi\n</paragraph>")[0]!.textContent).toBe("hi")
   })
 
   it("writes an object attr with any keys as JSON, and an id on an inline node or mark, and reads them back", () => {
@@ -267,6 +271,25 @@ describe("XmlReader", () => {
     expect(rewrite('<paragraph id="base:10">&lt;bold&gt;x</paragraph>')).toContain(
       "escaped <bold> tag",
     )
+    expect(
+      refused(() => reader.inline("<footnote>&lt;bold>x</footnote>", { trim: false })),
+    ).toContain("escaped <bold> tag")
+    expect(reader.inline("&lt;bold> y", { trim: false, existing: "a <bold> x" })[0]!.text).toBe(
+      "<bold> y",
+    )
+  })
+
+  it("gives new nodes the reader's new attrs only where the XML doesn't write them", () => {
+    const fresh = new XmlReader({
+      schema,
+      parser,
+      newAttrs: (type) => (type.name === "mention" ? { id: "fresh" } : {}),
+    })
+    const [kept, made] = fresh.inline('<mention id="u1" name="Ada"/><mention name="Bo"/>', {
+      trim: false,
+    })
+    expect(kept!.attrs).toEqual({ id: "u1", name: "Ada" })
+    expect(made!.attrs).toEqual({ id: "fresh", name: "Bo" })
   })
 })
 
@@ -303,22 +326,24 @@ describe("inline nodes with content", () => {
     expect(read.toJSON()).toEqual(one.child(0).child(1).child(1).toJSON())
   })
 
-  it("gives text put right after one its marks", () => {
-    const bold = schema.marks.bold.create()
+  it("gives plain text the marks of the found text, wherever the new words land", () => {
     const { doc: two, idList: twoIds } = docWithIds(
-      section(
-        "Card",
-        paragraph(schema.nodes.footnote.create(null, schema.text("n"), [bold]), text(" end")),
-      ),
+      section("Card", paragraph(text("Cut 4 "), text("slices", ["bold"]), text("."))),
     )
     const [only] = idsOf(two, twoIds, "paragraph")
-    const tr = edit(two, twoIds, {
-      op: "replace",
-      in: only,
-      find: " end",
-      content: [text("X end")],
-    })
-    expect(tr.doc.child(0).child(1).child(1).toJSON()).toEqual(text("X", ["bold"]).toJSON())
+    for (const content of ["big slices", "slices too"]) {
+      const tr = edit(two, twoIds, {
+        op: "replace",
+        in: only,
+        find: "slices",
+        content: [text(content)],
+      })
+      expect(tr.doc.child(0).child(1).toJSON().content).toEqual([
+        { type: "text", text: "Cut 4 " },
+        { type: "text", text: content, marks: [{ type: "bold" }] },
+        { type: "text", text: "." },
+      ])
+    }
   })
 
   it("counts one as one character, so a find can't land inside it", () => {

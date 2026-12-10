@@ -2,11 +2,7 @@ import { type Fragment, Mark, type Node as PMNode } from "prosemirror-model"
 
 const WORD = /[\p{L}\p{N}_']/u
 
-/**
- * Where `next` differs from `old`, by whole words: the range of `old` to replace, as offsets
- * into it, and the nodes to put there; null when they're the same. Without `compareMarks`,
- * text that differs only in marks is the same.
- */
+/** The range of `old` to replace by whole words, and its replacement; null when nothing differs. */
 export function diffInline(
   old: Fragment,
   next: Fragment,
@@ -56,14 +52,14 @@ function changedWords(
   same: (a: PMNode, b: PMNode) => boolean,
 ): { prefix: number; suffix: number } {
   let prefix = 0
-  while (prefix < old.length && prefix < next.length && same(old[prefix], next[prefix])) prefix++
+  while (prefix < old.length && prefix < next.length && same(old[prefix]!, next[prefix]!)) prefix++
   while (prefix > 0 && isWord(next[prefix - 1]) && (isWord(next[prefix]) || isWord(old[prefix])))
     prefix--
   let suffix = 0
   while (
     suffix < old.length - prefix &&
     suffix < next.length - prefix &&
-    same(old[old.length - 1 - suffix], next[next.length - 1 - suffix])
+    same(old[old.length - 1 - suffix]!, next[next.length - 1 - suffix]!)
   ) {
     suffix++
   }

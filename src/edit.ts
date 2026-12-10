@@ -11,17 +11,14 @@ import {
 } from "prosemirror-model"
 import { ReplaceStep, Transform } from "prosemirror-transform"
 
-import { refuseUnknownAttrs } from "./attrs"
+import { attrSpecs, refuseUnknownAttrs } from "./attrs"
 import { locateBlock, type Located } from "./ids"
 import { kindOf } from "./kind"
 import { Refusal } from "./refusal"
 import { inlineText, plainText } from "./text"
 import { diffInline } from "./word-diff"
 
-/**
- * A node to rewrite in place, by its id, keeping its type. An attr left out of `attrs` keeps
- * its value.
- */
+/** A node to rewrite in place, by its id; an attr left out of `attrs` keeps its value. */
 export type Rewrite =
   | { kind: "text"; id: string; attrs: Attrs; inline: readonly PMNode[] }
   | {
@@ -40,11 +37,7 @@ export type Keep = { kind: "keep"; id: string }
 export type NewBlock = { kind: "new"; node: PMNode }
 
 export type Op =
-  /**
-   * The found text, or without `find` the text block's whole text, becomes `content`. Plain
-   * text takes the marks of the text it replaces; content with marks or inline nodes is used as
-   * written.
-   */
+  /** The found text, or the whole block's, becomes `content`; plain text keeps its marks. */
   | { op: "replace"; in: string; find: string; nth?: number; content: readonly PMNode[] }
   | { op: "replace"; in: string; find?: undefined; nth?: undefined; content: readonly PMNode[] }
   /** Adds `mark` to the found text, or removes the marks of a type from it. */
@@ -78,10 +71,7 @@ interface Hit {
   end: number
 }
 
-/**
- * Every position an op works out is in the starting doc, and is mapped through the steps
- * already taken only when its own step is made, so an op's steps can come in any order.
- */
+/** Positions are worked out in the starting doc and mapped through earlier steps when used. */
 class Editing {
   readonly tr: Transform
 
@@ -117,18 +107,21 @@ class Editing {
     const marks = content.every((node) => node.isText && node.marks.length === 0)
       ? "inherit"
       : "as-written"
-    if (find !== undefined) {
-      const { block, start, end } = this.find(within, find, nth)
-      return this.replaceInline(block, start, end, content, marks)
-    }
+    const { block, start, end } =
+      find !== undefined ? this.find(within, find, nth) : this.whole(within)
+    const before = this.tr.steps.length
+    this.replaceInline(block, start, end, content, marks)
+    if (this.tr.steps.length === before) throw new Refusal("the text already reads that")
+  }
 
+  private whole(within: string): Hit {
     const block = this.locate(within)
     if (!holdsText(block)) {
       throw new Refusal(
         `${within} is a <${block.node.type.name}>, not a text block; replace without find rewrites one text block`,
       )
     }
-    this.replaceInline(block, 0, block.node.content.size, content, marks)
+    return { block, start: 0, end: block.node.content.size }
   }
 
   private markOp(op: Extract<Op, { op: "mark" }>) {
@@ -151,21 +144,21 @@ class Editing {
   }
 
   private setOp({ blocks }: Extract<Op, { op: "set" }>) {
-    const each = this.locateEach(
-      blocks.map(({ id }) => id),
-      "set twice in the same set",
-    )
-    blocks.forEach(({ id, type, attrs }, index) => {
+    for (const { item, located } of this.locateEach(blocks, "set twice in the same set")) {
+      const { id, type, attrs } = item
       if (type === undefined && Object.keys(attrs).length === 0) {
         throw new Refusal("set takes a type, attributes, or both")
       }
-      const located = each[index]
+      const before = this.tr.steps.length
       if (type === undefined || type === located.node.type) {
         this.setChangedAttrs(located, attrs)
       } else {
         this.setType(located, type, { ...keptAttrs(located.node, type), ...attrs }, id)
       }
-    })
+      if (this.tr.steps.length === before) {
+        throw new Refusal(`${id} already has that type and those attributes`)
+      }
+    }
   }
 
   private insertOp({ at, id, content }: Extract<Op, { op: "insert" }>) {
@@ -219,17 +212,13 @@ class Editing {
 
   private rewriteOp({ nodes }: Extract<Op, { op: "rewrite" }>) {
     if (nodes.length === 0) throw new Refusal("rewrite holds no nodes")
-    const each = this.locateEach(
-      nodes.map(({ id }) => id),
-      "written twice in the same rewrite",
-    )
-    const targets = nodes.map((rewrite, index) => ({ rewrite, located: each[index] }))
+    const targets = this.locateEach(nodes, "written twice in the same rewrite")
     for (const a of targets) {
       if (targets.some((b) => contains(b.located, a.located))) {
-        throw new Refusal(`${a.rewrite.id} is inside another node in the same rewrite`)
+        throw new Refusal(`${a.item.id} is inside another node in the same rewrite`)
       }
     }
-    for (const { rewrite, located } of targets) this.rewriteNode(rewrite, located)
+    for (const { item, located } of targets) this.rewriteNode(item, located)
   }
 
   private rewriteNode(rewrite: Rewrite, located: Located): void {
@@ -303,14 +292,16 @@ class Editing {
     })
     if (!diff) return
 
-    const from = block.pos + 1 + start + diff.from
-    const to = block.pos + 1 + start + diff.to
-    let middle = diff.middle
-    if (marks === "inherit") {
-      const inherited = this.inheritedMarks(block, from, to)
-      middle = middle.map((unit) => unit.mark(inherited))
-    }
-    this.replace(from, to, Fragment.from(middle), `replace text in <${block.node.type.name}>`)
+    const at = block.pos + 1 + start
+    const inherited =
+      marks === "inherit" ? this.inheritedMarks(block, at, block.pos + 1 + end) : null
+    const middle = inherited ? diff.middle.map((unit) => unit.mark(inherited)) : diff.middle
+    this.replace(
+      at + diff.from,
+      at + diff.to,
+      Fragment.from(middle),
+      `replace text in <${block.node.type.name}>`,
+    )
   }
 
   private inheritedMarks(block: Located, from: number, to: number): readonly Mark[] {
@@ -336,17 +327,14 @@ class Editing {
       const shown = holdsText(scope) ? `; its text is "${plainText(scope.node.content)}"` : ""
       throw new Refusal(`"${text}" is not in ${within}${shown}`)
     }
-    if (nth !== undefined) {
-      const hit = hits[nth - 1]
-      if (!hit) {
-        throw new Refusal(`"${text}" appears ${hits.length} times, so there is no match ${nth}`)
-      }
-      return hit
-    }
-    if (hits.length > 1) {
+    if (nth === undefined && hits.length > 1) {
       throw new Refusal(`"${text}" appears ${hits.length} times; add nth or a longer find`)
     }
-    return hits[0]
+    const hit = hits[(nth ?? 1) - 1]
+    if (!hit) {
+      throw new Refusal(`"${text}" appears ${hits.length} times, so there is no match ${nth}`)
+    }
+    return hit
   }
 
   private findAll(scope: Located, text: string): Hit[] {
@@ -364,7 +352,7 @@ class Editing {
     for (const block of blocks) {
       const { text: plain, offsets } = inlineText(block.node.content)
       for (let i = plain.indexOf(text); i >= 0; i = plain.indexOf(text, i + 1)) {
-        hits.push({ block, start: offsets[i], end: offsets[i + text.length] })
+        hits.push({ block, start: offsets[i]!, end: offsets[i + text.length]! })
       }
     }
     return hits
@@ -375,14 +363,17 @@ class Editing {
   }
 
   /** Each id's block, refusing one block named twice, however its ids are spelled. */
-  private locateEach(ids: readonly string[], twice: string): Located[] {
-    const located = ids.map((id) => this.locate(id))
-    located.forEach((block, index) => {
-      if (located.findIndex(({ pos }) => pos === block.pos) !== index) {
-        throw new Refusal(`${ids[index]} is ${twice}`)
+  private locateEach<T extends { id: string }>(
+    items: readonly T[],
+    twice: string,
+  ): { item: T; located: Located }[] {
+    const each = items.map((item) => ({ item, located: this.locate(item.id) }))
+    each.forEach(({ item, located }, index) => {
+      if (each.findIndex((other) => other.located.pos === located.pos) !== index) {
+        throw new Refusal(`${item.id} is ${twice}`)
       }
     })
-    return located
+    return each
   }
 
   private placement(at: Extract<Op, { op: "insert" }>["at"], id: string, nodes: Fragment): number {
@@ -461,6 +452,8 @@ function contains(outer: Located, inner: Located): boolean {
 }
 
 function keptAttrs(node: PMNode, type: NodeType): Record<string, unknown> {
-  const specs = type.spec.attrs ?? {}
-  return Object.fromEntries(Object.entries(node.attrs).filter(([name]) => name in specs))
+  const specs = attrSpecs(type)
+  return Object.fromEntries(
+    Object.entries(node.attrs).filter(([name]) => Object.hasOwn(specs, name)),
+  )
 }

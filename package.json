@@ -14,16 +14,16 @@
   "scripts": {
     "test": "vitest run",
     "lint": "pnpm run \"/^lint:.*/\"",
-    "lint:tsc": "tsc --noEmit",
+    "lint:tsc": "tsc --noEmit && tsc --noEmit -p tsconfig.src.json",
     "lint:oxlint": "oxlint",
     "lint:oxfmt": "oxfmt --check .",
     "fmt": "oxfmt ."
   },
   "dependencies": {
+    "@types/lodash-es": "^4.17.12",
     "lodash-es": "^4.17.21"
   },
   "devDependencies": {
-    "@types/lodash-es": "^4.17.12",
     "@xmldom/xmldom": "^0.9.10",
     "articulated": "^1.4.0",
     "oxfmt": "^0.82.0",

@@ -27,13 +27,15 @@ export interface XmlReaderOptions {
   parser: XmlParser
   /** The zod object each node or mark type's attrs are read and checked by, where it has one. */
   attrSchemas?: { readonly [type: string]: z.ZodObject }
-  /** The attrs every new node of a type is created with, such as a fresh id of its own. */
+  /** Attrs a new node of a type gets where the XML doesn't write them, such as a fresh id. */
   newAttrs?: (type: NodeType) => Attrs
 }
 
 export interface InlineOptions {
   /** Drop line breaks at the ends, with the spaces around them: pretty-printing, not text. */
   trim: boolean
+  /** The text already there, whose own edge line breaks and `<tag>`-like text are kept. */
+  existing?: string | undefined
 }
 
 const ELEMENT_NODE = 1
@@ -54,12 +56,10 @@ export class XmlReader {
     this.newAttrs = options.newAttrs ?? (() => ({}))
   }
 
-  /** Inline content: text, marks and inline nodes. */
   inline(source: string, options: InlineOptions): PMNode[] {
-    return this.refuseEscapedTags(this.inlineFrom(this.parse(source), options), "")
+    return this.inlineFrom(this.parse(source), options)
   }
 
-  /** Blocks written without ids. */
   blocks(source: string): PMNode[] {
     return this.blocksFrom(this.parse(source))
   }
@@ -85,10 +85,7 @@ export class XmlReader {
     })
   }
 
-  /**
-   * A find copied from the XML, as the text it reads to, with each inline node as one object
-   * character. A find that isn't well-formed XML, such as a bare `&`, is the text as written.
-   */
+  /** A find copied from the XML as its plain text; one that isn't XML, such as `a & b`, as written. */
   find(xml: string): string {
     let root: Element
     try {
@@ -97,7 +94,7 @@ export class XmlReader {
       if (error instanceof Refusal) return xml
       throw error
     }
-    return plainText(Fragment.from(this.inlineFrom(root, { trim: false })))
+    return plainText(Fragment.from(this.inlineChildren(root, [])))
   }
 
   /** Written attributes as typed attrs, typed like their value in `current`, or their default. */
@@ -123,7 +120,7 @@ export class XmlReader {
         .documentElement as Element | null
     } catch (error) {
       throw new Refusal(
-        `content is not valid XML: ${(error as Error).message.split("\n")[0].trim()}`,
+        `content is not valid XML: ${(error as Error).message.split("\n", 1)[0]?.trim()}`,
       )
     }
     if (!root || root.nodeName !== "root" || root.getElementsByTagName("parsererror").length > 0) {
@@ -134,8 +131,7 @@ export class XmlReader {
 
   private rewriteFrom(element: Element, doc: PMNode, idList: IdList): Rewrite {
     const id = element.getAttribute(ID_ATTRIBUTE)!
-    const type = this.blockType(element.nodeName)
-    if (!type) throw new Refusal(`<${element.nodeName}> is not a block`)
+    const type = this.elementBlockType(element)
     const current = locateBlock(doc, idList, id).node
     if (current.type !== type) {
       throw new Refusal(
@@ -148,50 +144,60 @@ export class XmlReader {
       ...this.attributes(written, type, current.attrs),
     }
     const kind = kindOf(type)
-    if (kind === "leaf") {
-      refuseLeafContent(element)
-      return { kind, id, attrs }
-    }
-    if (kind === "text") {
-      const inline = this.refuseEscapedTags(
-        this.inlineFrom(element, { trim: type.whitespace !== "pre" }),
-        current.textContent,
-      )
-      return { kind, id, attrs, inline }
-    }
-    const children = childElements(
-      element,
-      `inside ${id} but outside a block; wrap it in a block`,
-    ).map((child): Rewrite | Keep | NewBlock => {
-      if (child.nodeName === "keep") {
-        const kept = child.getAttribute(ID_ATTRIBUTE)
-        if (!kept) throw new Refusal("<keep> takes the id of the node it keeps")
-        return { kind: "keep", id: kept }
+    switch (kind) {
+      case "leaf":
+        refuseLeafContent(element)
+        return { kind, id, attrs }
+      case "text":
+        return { kind, id, attrs, inline: this.textBlockContent(element, type, current) }
+      case "container": {
+        const where = `inside ${id} but outside a block; wrap it in a block`
+        const children = childElements(element, where).map((child): Rewrite | Keep | NewBlock => {
+          if (child.nodeName === "keep") {
+            const kept = child.getAttribute(ID_ATTRIBUTE)
+            if (!kept) throw new Refusal("<keep> takes the id of the node it keeps")
+            return { kind: "keep", id: kept }
+          }
+          return child.hasAttribute(ID_ATTRIBUTE)
+            ? this.rewriteFrom(child, doc, idList)
+            : { kind: "new", node: this.blockFrom(child) }
+        })
+        return { kind, id, attrs, children }
       }
-      return child.hasAttribute(ID_ATTRIBUTE)
-        ? this.rewriteFrom(child, doc, idList)
-        : { kind: "new", node: this.blockFrom(child) }
+    }
+  }
+
+  private elementBlockType(element: Element): NodeType {
+    const type = this.blockType(element.nodeName)
+    if (!type) throw new Refusal(`<${element.nodeName}> is not a block`)
+    return type
+  }
+
+  private textBlockContent(element: Element, type: NodeType, current?: PMNode): PMNode[] {
+    return this.inlineFrom(element, {
+      trim: type.whitespace !== "pre",
+      existing: current?.textContent,
     })
-    return { kind: "container", id, attrs, children }
   }
 
-  /** Text as written, as `toXml` writes it; with `trim`, line breaks at the ends are dropped. */
-  private inlineFrom(parent: Element, { trim }: InlineOptions): PMNode[] {
+  private inlineFrom(parent: Element, { trim, existing = "" }: InlineOptions): PMNode[] {
     const nodes = this.inlineChildren(parent, [])
-    if (trim) this.trimLineBreaks(nodes)
-    return nodes
+    if (trim) this.trimLineBreaks(nodes, existing)
+    return this.refuseEscapedTags(nodes, existing)
   }
 
-  private trimLineBreaks(nodes: PMNode[]): void {
+  private trimLineBreaks(nodes: PMNode[], existing: string): void {
     const first = nodes[0]
-    if (first?.isText) {
-      const text = first.text!.replace(/^\s*\n\s*/, "")
+    const lead = first?.isText ? /^\s*\n\s*/.exec(first.text!)?.[0] : undefined
+    if (first && lead && !existing.startsWith(lead)) {
+      const text = first.text!.slice(lead.length)
       if (text === "") nodes.shift()
       else nodes[0] = this.schema.text(text, first.marks)
     }
     const last = nodes.at(-1)
-    if (last?.isText) {
-      const text = last.text!.replace(/\s*\n\s*$/, "")
+    const tail = last?.isText ? /\s*\n\s*$/.exec(last.text!)?.[0] : undefined
+    if (last && tail && !existing.endsWith(tail)) {
+      const text = last.text!.slice(0, -tail.length)
       if (text === "") nodes.pop()
       else nodes[nodes.length - 1] = this.schema.text(text, last.marks)
     }
@@ -226,7 +232,7 @@ export class XmlReader {
           throw new Refusal(`<${element.nodeName}> is not a mark or an inline node`)
         }
         if (nodeType.isLeaf) refuseLeafContent(element)
-        const content = nodeType.isLeaf ? [] : this.inlineFrom(element, { trim: false })
+        const content = nodeType.isLeaf ? [] : this.inlineChildren(element, [])
         nodes.push(
           this.createNode(nodeType, this.attributes(element.attributes, nodeType), content, marks),
         )
@@ -246,28 +252,19 @@ export class XmlReader {
     if (element.hasAttribute(ID_ATTRIBUTE)) {
       throw new Refusal(`new blocks are written without ids, but <${element.nodeName}> has one`)
     }
-    const type = this.blockType(element.nodeName)
-    if (!type) throw new Refusal(`<${element.nodeName}> is not a block`)
-    return this.createNode(
-      type,
-      this.attributes(element.attributes, type),
-      this.blockContent(element, type),
-    )
-  }
-
-  private blockContent(element: Element, type: NodeType): PMNode[] {
-    switch (kindOf(type)) {
-      case "leaf":
-        refuseLeafContent(element)
-        return []
-      case "text":
-        return this.refuseEscapedTags(
-          this.inlineFrom(element, { trim: type.whitespace !== "pre" }),
-          "",
-        )
-      case "container":
-        return this.blocksFrom(element)
+    const type = this.elementBlockType(element)
+    const content = (): PMNode[] => {
+      switch (kindOf(type)) {
+        case "leaf":
+          refuseLeafContent(element)
+          return []
+        case "text":
+          return this.textBlockContent(element, type)
+        case "container":
+          return this.blocksFrom(element)
+      }
     }
+    return this.createNode(type, this.attributes(element.attributes, type), content())
   }
 
   private createNode(
@@ -277,26 +274,28 @@ export class XmlReader {
     marks: readonly Mark[] = [],
   ): PMNode {
     try {
-      return type.createChecked({ ...attrs, ...this.newAttrs(type) }, content, marks)
+      return type.createChecked({ ...this.newAttrs(type), ...attrs }, content, marks)
     } catch (error) {
       if (!(error instanceof RangeError)) throw error
       throw new Refusal(`<${type.name}> cannot hold that content: ${error.message}`)
     }
   }
 
-  /**
-   * Text read as `&lt;bold&gt;` is a tag escaped by mistake, unless `existing`, the text already
-   * in the doc, holds it too.
-   */
+  /** Text read as `<bold>` was escaped by mistake, unless the text already there holds it too. */
   private refuseEscapedTags(nodes: PMNode[], existing: string): PMNode[] {
-    for (const node of nodes) {
-      for (const [tag, name] of (node.text ?? "").matchAll(/<\/?([A-Za-z_][\w-]*)[\s/>]/g)) {
-        if ((this.schema.marks[name] || this.schema.nodes[name]) && !existing.includes(tag)) {
+    const refuse = (text: string) => {
+      for (const [tag, name] of text.matchAll(/<\/?([A-Za-z_][\w-]*)[\s/>]/g)) {
+        const known = name !== undefined && (this.schema.marks[name] || this.schema.nodes[name])
+        if (known && !existing.includes(tag)) {
           throw new Refusal(
             `the text holds an escaped <${name}> tag; write tags as XML, not escaped (&lt;)`,
           )
         }
       }
+    }
+    for (const node of nodes) {
+      if (node.isText) refuse(node.text!)
+      else node.descendants((child) => void (child.isText && refuse(child.text!)))
     }
     return nodes
   }

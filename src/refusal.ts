@@ -1,2 +1,2 @@
-/** An op that can't apply. Its message says how to fix the call. */
+/** An op that can't apply, with a message that says how to fix the call. */
 export class Refusal extends Error {}
