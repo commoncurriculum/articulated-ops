@@ -1,5 +1,18 @@
 import type { Fragment } from "prosemirror-model"
 
+import type { Located } from "./ids"
+
+/** `scope` if it is a text block, else the text blocks inside it. */
+export function textBlocksIn(scope: Located): Located[] {
+  if (scope.node.isTextblock) return [scope]
+  const blocks: Located[] = []
+  scope.node.descendants((node, offset) => {
+    if (node.isTextblock) blocks.push({ node, pos: scope.pos + 1 + offset })
+    return !node.isTextblock
+  })
+  return blocks
+}
+
 /** How plain text shows an inline node. */
 export const OBJECT_CHARACTER = "￼"
 

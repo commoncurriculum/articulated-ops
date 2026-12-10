@@ -29,7 +29,6 @@
     "oxfmt": "^0.82.0",
     "oxlint": "^1.97.0",
     "prosemirror-model": "^1.25.12",
-    "prosemirror-schema-basic": "^1.2.4",
     "prosemirror-transform": "^1.12.4",
     "typescript": "^5.9.0",
     "vitest": "^5.1.2",

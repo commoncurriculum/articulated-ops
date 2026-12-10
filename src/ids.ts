@@ -10,7 +10,7 @@ export function formatElementId(id: ElementId): string {
   return `${id.bunchId}:${id.counter}`
 }
 
-export function parseElementId(id: string): ElementId {
+function parseElementId(id: string): ElementId {
   const colon = id.lastIndexOf(":")
   const digits = id.slice(colon + 1)
   const counter = Number(digits)

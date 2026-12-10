@@ -8,14 +8,14 @@ import { xmlAttribute } from "./escape"
 /** What the reader uses of a zod field, so zod itself isn't needed. */
 export interface AttrField {
   safeParse(value: unknown):
-    | { success: true; data?: unknown }
+    | { success: true; data: unknown }
     | {
         success: false
         error: { issues: readonly { message: string; path: readonly PropertyKey[] }[] }
       }
 }
 
-export type AttributeFields = { readonly [name: string]: AttrField }
+type AttributeFields = { readonly [name: string]: AttrField }
 
 export interface AttrSchema {
   readonly shape: AttributeFields

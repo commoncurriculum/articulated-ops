@@ -2,12 +2,14 @@ import { type Fragment, Mark, type Node as PMNode } from "prosemirror-model"
 
 const WORD = /[\p{L}\p{N}_']/u
 
-export interface InlineDiff {
+interface InlineDiff {
   from: number
   to: number
   middle: PMNode[]
-  /** The units replaced, or for an insertion, the unit beside it, if there is one. */
+  /** The units of `old` replaced, and those just before and after them. */
   replaced: PMNode[]
+  before: PMNode | undefined
+  after: PMNode | undefined
 }
 
 /** The range of `old` to replace by whole words, and its replacement; null when nothing differs. */
@@ -21,13 +23,14 @@ export function diffInline(
   const same = compareMarks ? sameTextAndMarks : sameText
   const { prefix, suffix } = changedWords(oldUnits, nextUnits, same)
   if (prefix === oldUnits.length && prefix === nextUnits.length) return null
-  const replaced = oldUnits.slice(prefix, oldUnits.length - suffix)
-  const beside = oldUnits[prefix - 1] ?? oldUnits[prefix]
+  const end = oldUnits.length - suffix
   return {
     from: size(oldUnits.slice(0, prefix)),
-    to: old.size - size(oldUnits.slice(oldUnits.length - suffix)),
+    to: old.size - size(oldUnits.slice(end)),
     middle: nextUnits.slice(prefix, nextUnits.length - suffix),
-    replaced: replaced.length > 0 ? replaced : beside ? [beside] : [],
+    replaced: oldUnits.slice(prefix, end),
+    before: oldUnits[prefix - 1],
+    after: oldUnits[end],
   }
 }
 

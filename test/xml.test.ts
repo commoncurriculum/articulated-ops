@@ -358,6 +358,24 @@ describe("inline nodes with content", () => {
     expect(read.toJSON()).toEqual(one.child(0).child(1).child(1).toJSON())
   })
 
+  it("extends a mark that isn't inclusive over new words only between two units holding it", () => {
+    const link = schema.marks.link.create({ href: "x" })
+    const { doc: two, idList: twoIds } = docWithIds(
+      section("Card", paragraph(text("see "), schema.text("docs now", [link]), text("."))),
+    )
+    const [only] = idsOf(two, twoIds, "paragraph")
+    const linked = (find: string | undefined, content: string) =>
+      edit(two, twoIds, { op: "replace", in: only, find, content: [text(content)] })
+        .doc.child(0)
+        .child(1)
+        .toJSON()
+        .content.filter((node: { marks?: unknown }) => node.marks)
+        .map((node: { text: string }) => node.text)
+    expect(linked(undefined, "see docs now and more.")).toEqual(["docs now"])
+    expect(linked("docs now", "docs, now")).toEqual(["docs, now"])
+    expect(linked("docs now", "docs now!")).toEqual(["docs now"])
+  })
+
   it("gives plain text the marks of the found text, wherever the new words land", () => {
     const { doc: two, idList: twoIds } = docWithIds(
       section("Card", paragraph(text("Cut 4 "), text("slices", ["bold"]), text("."))),

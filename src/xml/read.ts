@@ -13,7 +13,7 @@ import type { Keep, NewBlock, Rewrite } from "../edit"
 import { locateBlock } from "../ids"
 import { kindOf } from "../kind"
 import { Refusal } from "../refusal"
-import { plainText } from "../text"
+import { plainText, textBlocksIn } from "../text"
 import { type AttrSchema, ID_ATTRIBUTE, readAttributes, visibleDefaults } from "./attributes"
 
 /** The part of a DOM node the reader uses, so a DOMParser or xmldom's both fit. */
@@ -73,12 +73,7 @@ export class XmlReader {
 
   /** Inline content to go into `within`, a text block or the text blocks inside it. */
   inline(source: string, within: PMNode): PMNode[] {
-    const holders = new Set<NodeType>()
-    if (within.isTextblock) holders.add(within.type)
-    within.descendants((node) => {
-      if (node.isTextblock) holders.add(node.type)
-      return !node.isTextblock
-    })
+    const holders = new Set(textBlocksIn({ node: within, pos: 0 }).map(({ node }) => node.type))
     return this.inlineFrom(this.parse(source), {
       trim: false,
       existing: within.textContent,
@@ -144,7 +139,7 @@ export class XmlReader {
       root = this.parser.parseFromString(`<root>${source}</root>`, "text/xml").documentElement
     } catch (error) {
       throw new Refusal(
-        `content is not valid XML: ${(error as Error).message.split("\n", 1)[0]?.trim()}`,
+        `content is not valid XML: ${(error instanceof Error ? error.message : String(error)).split("\n", 1)[0]?.trim()}`,
       )
     }
     if (!root || root.nodeName !== "root" || root.getElementsByTagName("parsererror").length > 0) {

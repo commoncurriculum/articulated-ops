@@ -15,7 +15,7 @@ import { attrSpecs, refuseUnknownAttrs } from "./attrs"
 import { locateBlock, type Located } from "./ids"
 import { kindOf } from "./kind"
 import { Refusal } from "./refusal"
-import { inlineText, plainText } from "./text"
+import { inlineText, plainText, textBlocksIn } from "./text"
 import { diffInline } from "./word-diff"
 
 /** A node to rewrite in place, by its id; an attr left out of `attrs` keeps its value. */
@@ -116,7 +116,7 @@ class Editing {
 
   private whole(within: string): Hit {
     const block = this.locate(within)
-    if (!holdsText(block)) {
+    if (!block.node.isTextblock) {
       throw new Refusal(
         `${within} is a <${block.node.type.name}>, not a text block; replace without find rewrites one text block`,
       )
@@ -189,7 +189,7 @@ class Editing {
   private joinOp({ first: firstId, second: secondId, separator }: Extract<Op, { op: "join" }>) {
     const first = this.locate(firstId)
     const second = this.locate(secondId)
-    if (!holdsText(first) || !holdsText(second)) {
+    if (!first.node.isTextblock || !second.node.isTextblock) {
       throw new Refusal("join takes two text blocks")
     }
     if (second.pos !== first.pos + first.node.nodeSize) {
@@ -282,7 +282,8 @@ class Editing {
     if (!diff) return
 
     const at = block.pos + 1 + start
-    const inherited = commonMarks(diff.replaced)
+    const inherited =
+      diff.replaced.length > 0 ? commonMarks(diff.replaced) : insertedMarks(diff.before, diff.after)
     const middle =
       marks === "inherit" ? diff.middle.map((unit) => unit.mark(inherited)) : diff.middle
     this.replace(
@@ -299,7 +300,7 @@ class Editing {
     const scope = this.locate(within)
     const hits = this.findAll(scope, text)
     if (hits.length === 0) {
-      const shown = holdsText(scope) ? `; its text is "${plainText(scope.node.content)}"` : ""
+      const shown = scope.node.isTextblock ? `; its text is "${plainText(scope.node.content)}"` : ""
       throw new Refusal(`"${text}" is not in ${within}${shown}`)
     }
     if (nth === undefined && hits.length > 1) {
@@ -313,18 +314,8 @@ class Editing {
   }
 
   private findAll(scope: Located, text: string): Hit[] {
-    const blocks: Located[] = []
-    if (holdsText(scope)) blocks.push(scope)
-    else {
-      scope.node.descendants((node, offset) => {
-        const block = { node, pos: scope.pos + 1 + offset }
-        if (holdsText(block)) blocks.push(block)
-        return !holdsText(block)
-      })
-    }
-
     const hits: Hit[] = []
-    for (const block of blocks) {
+    for (const block of textBlocksIn(scope)) {
       const { text: plain, offsets } = inlineText(block.node.content)
       for (let i = plain.indexOf(text); i >= 0; i = plain.indexOf(text, i + text.length)) {
         hits.push({ block, start: offsets[i]!, end: offsets[i + text.length]! })
@@ -424,8 +415,13 @@ class Editing {
   }
 }
 
-function holdsText({ node }: Located): boolean {
-  return node.isTextblock
+/** As ProseMirror continues marks: a mark that isn't inclusive only between two units holding it. */
+function insertedMarks(before: PMNode | undefined, after: PMNode | undefined): readonly Mark[] {
+  const marks = (before ?? after)?.marks ?? []
+  return marks.filter(
+    (mark) =>
+      mark.type.spec.inclusive !== false || (!!before && !!after && mark.isInSet(after.marks)),
+  )
 }
 
 function commonMarks(nodes: readonly PMNode[]): readonly Mark[] {
