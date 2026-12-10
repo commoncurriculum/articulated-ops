@@ -1,7 +1,6 @@
 import { DOMParser as XmlDomParser } from "@xmldom/xmldom"
 import { IdList } from "articulated"
 import { type Node as PMNode, Schema } from "prosemirror-model"
-import { Transform } from "prosemirror-transform"
 import * as z from "zod"
 
 import { edit, type Op, Refusal } from "../src"
@@ -37,7 +36,7 @@ export const parser = new XmlDomParser({
   onError: (level: string, message: string) => {
     if (level !== "warning") throw new Error(message)
   },
-}) as unknown as XmlParser
+}) satisfies XmlParser
 
 export const reader = new XmlReader({
   schema,
@@ -67,10 +66,6 @@ export function docWithIds(...sections: PMNode[]): { doc: PMNode; idList: IdList
 /** The ids `toXml` shows for each element named `tag`, in order. */
 export function idsOf(doc: PMNode, idList: IdList, tag: string): string[] {
   return [...toXml(doc, idList).matchAll(new RegExp(`<${tag} id="([^"]+)"`, "g"))].map((m) => m[1])
-}
-
-export function applied(doc: PMNode, idList: IdList, op: Op): Transform {
-  return edit(doc, idList, op)
 }
 
 /** The message of the Refusal `run` throws. */

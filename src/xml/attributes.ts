@@ -1,13 +1,17 @@
 import { isEqual } from "lodash-es"
-import type { Attrs } from "prosemirror-model"
+import type { Attrs, MarkType, NodeType } from "prosemirror-model"
+import * as z from "zod"
 
 import { Refusal } from "../refusal"
 import { escapeXmlAttribute } from "./escape"
 
 export type AttributeSpecs = { readonly [name: string]: { default?: unknown } }
 
+/** The zod field each attr is read and checked by, where it has one. */
+export type AttributeFields = { readonly [name: string]: z.ZodType }
+
 /** An attr as the XML writes it: text at each leaf, nested by the attribute names' paths. */
-export type Written = string | Written[] | { [key: string]: Written }
+type Written = string | Written[] | { [key: string]: Written }
 
 /** The XML's `id` is the block's ElementId, so a node attr named `id` can't be shown or written. */
 export const HIDDEN_ATTRIBUTES: ReadonlySet<string> = new Set(["id"])
@@ -29,7 +33,8 @@ export function visibleDefaults(specs: AttributeSpecs = {}): Record<string, unkn
 
 /**
  * The attrs that differ from their default, as XML attributes. An object or array attr is one
- * XML attribute per leaf, named by its path (`standard.id`, `items.0.name`).
+ * XML attribute per leaf, named by its path (`standard.id`, `items.0.name`); an empty one is
+ * written `[]` or `{}`.
  */
 export function attributesXml(attrs: Attrs, specs: AttributeSpecs = {}): string {
   const defaults = visibleDefaults(specs)
@@ -46,21 +51,51 @@ export function attributesXml(attrs: Attrs, specs: AttributeSpecs = {}): string 
 
 function attributePaths(path: string, value: unknown): [string, string][] {
   if (Array.isArray(value)) {
+    if (value.length === 0) return [[path, "[]"]]
     return value.flatMap((item, index) => attributePaths(`${path}.${index}`, item))
   }
   if (value !== null && typeof value === "object") {
-    return Object.keys(value)
-      .sort()
-      .flatMap((key) => attributePaths(`${path}.${key}`, (value as Record<string, unknown>)[key]))
+    const keys = Object.keys(value).sort()
+    if (keys.length === 0) return [[path, "{}"]]
+    return keys.flatMap((key) =>
+      attributePaths(`${path}.${key}`, (value as Record<string, unknown>)[key]),
+    )
   }
   return [[path, typeof value === "string" ? value : String(value)]]
+}
+
+/**
+ * Written attributes as typed attrs. An attr with a zod field is read by the field's type and
+ * checked against it. Any other is typed like its value in `current`, so an attr read back from
+ * `toXml` keeps its type, or else like its default.
+ */
+export function readAttributes(
+  attributes: Iterable<{ name: string; value: string }>,
+  type: NodeType | MarkType,
+  fields: AttributeFields,
+  current: Attrs = {},
+): Attrs {
+  const specs: AttributeSpecs = type.spec.attrs ?? {}
+  const owner = type.name
+  const attrs: Record<string, unknown> = {}
+  for (const [name, written] of writtenAttributes(attributes, owner)) {
+    if (!Object.hasOwn(specs, name) || HIDDEN_ATTRIBUTES.has(name)) {
+      throw new Refusal(`<${owner}> has no attribute "${name}"`)
+    }
+    const field = fields[name]
+    const sample = Object.hasOwn(current, name) ? current[name] : specs[name].default
+    attrs[name] = field
+      ? castToField(field, written, owner, name)
+      : castToSample(sample, written, owner, name)
+  }
+  return attrs
 }
 
 /**
  * Written attributes, nested back into one value per attr by their paths. Containers have no
  * prototype and keys are checked with hasOwn, so no path reaches Object.prototype.
  */
-export function writtenAttributes(
+function writtenAttributes(
   attributes: Iterable<{ name: string; value: string }>,
   owner: string,
 ): Map<string, Written> {
@@ -102,4 +137,130 @@ function refuseGaps(written: Written, owner: string, path: string): void {
     throw new Refusal(`<${owner}> ${path} skips an index; number its items from 0`)
   }
   for (const [key, value] of Object.entries(written)) refuseGaps(value, owner, `${path}.${key}`)
+}
+
+function castToField(field: z.ZodType, written: Written, owner: string, name: string): unknown {
+  const parsed = field.safeParse(rawFieldValue(field, written))
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0]
+    const message = issue?.message ?? "invalid"
+    if (typeof written === "string") {
+      throw new Refusal(`${owner} ${name} can't be "${written}": ${message}`)
+    }
+    const path = [name, ...(issue?.path ?? [])].join(".")
+    throw new Refusal(`${owner} ${path} is invalid: ${message}`)
+  }
+  return parsed.data
+}
+
+/** The type a field holds once its optional, default and similar wrappers are taken off. */
+function baseType(field: z.ZodType): z.ZodType {
+  if (
+    field instanceof z.ZodOptional ||
+    field instanceof z.ZodNullable ||
+    field instanceof z.ZodDefault ||
+    field instanceof z.ZodPrefault ||
+    field instanceof z.ZodCatch ||
+    field instanceof z.ZodReadonly ||
+    field instanceof z.ZodNonOptional
+  ) {
+    return baseType(field.unwrap() as z.ZodType)
+  }
+  return field
+}
+
+/** The written text as the value the field parses; zod reports anything that doesn't fit. */
+function rawFieldValue(field: z.ZodType, written: Written): unknown {
+  const base = baseType(field)
+  if (Array.isArray(written)) {
+    return base instanceof z.ZodArray
+      ? written.map((item) => rawFieldValue(base.element as z.ZodType, item))
+      : written
+  }
+  if (typeof written === "object") {
+    if (base instanceof z.ZodObject) {
+      const shape = base.shape as Record<string, z.ZodType>
+      return Object.fromEntries(
+        Object.entries(written).map(([key, value]) => [
+          key,
+          shape[key] ? rawFieldValue(shape[key], value) : value,
+        ]),
+      )
+    }
+    if (base instanceof z.ZodRecord) {
+      const values = base.valueType as z.ZodType
+      return Object.fromEntries(
+        Object.entries(written).map(([key, value]) => [key, rawFieldValue(values, value)]),
+      )
+    }
+    return written
+  }
+  if (written === "null" && field.safeParse(null).success) return null
+  if (written === "[]" && base instanceof z.ZodArray) return []
+  if (written === "{}" && (base instanceof z.ZodObject || base instanceof z.ZodRecord)) return {}
+  if (base instanceof z.ZodBoolean) {
+    if (written === "true") return true
+    if (written === "false") return false
+  }
+  if (base instanceof z.ZodNumber && written.trim() !== "") return Number(written)
+  return written
+}
+
+/** The written text typed like `sample`, the attr's current value or default; with none, guessed. */
+function castToSample(sample: unknown, written: Written, owner: string, path: string): unknown {
+  if (typeof written !== "string") {
+    if (sample !== null && sample !== undefined && typeof sample !== "object") {
+      throw new Refusal(`${owner} ${path} is one attribute, not ${path}.<key> attributes`)
+    }
+    if (Array.isArray(written)) {
+      const items: unknown[] = Array.isArray(sample) ? sample : []
+      return written.map((item, index) =>
+        castToSample(items[index] ?? items[0], item, owner, `${path}.${index}`),
+      )
+    }
+    const values = (sample !== null && !Array.isArray(sample) ? sample : undefined) as
+      | Record<string, unknown>
+      | undefined
+    return Object.fromEntries(
+      Object.entries(written).map(([key, value]) => [
+        key,
+        castToSample(
+          values && Object.hasOwn(values, key) ? values[key] : undefined,
+          value,
+          owner,
+          `${path}.${key}`,
+        ),
+      ]),
+    )
+  }
+  if (sample === undefined) return guessed(written)
+  if (typeof sample === "string") return written
+  if (written === "null") return null
+  if (typeof sample === "number") {
+    const number = Number(written)
+    if (written.trim() === "" || Number.isNaN(number)) {
+      throw new Refusal(`${owner} ${path} is a number, not "${written}"`)
+    }
+    return number
+  }
+  if (typeof sample === "boolean") {
+    if (written !== "true" && written !== "false") {
+      throw new Refusal(`${owner} ${path} is true or false, not "${written}"`)
+    }
+    return written === "true"
+  }
+  if (written === "[]" && (sample === null || Array.isArray(sample))) return []
+  if (written === "{}" && sample !== null && sample !== undefined) return {}
+  if (sample !== null) throw new Refusal(`${owner} ${path} is written as ${path}.<key> attributes`)
+  return written
+}
+
+/** Text with no current value or default to type it. */
+function guessed(written: string): unknown {
+  if (written === "null") return null
+  if (written === "[]") return []
+  if (written === "{}") return {}
+  if (written === "true" || written === "false") return written === "true"
+  const number = Number(written)
+  return written.trim() !== "" && !Number.isNaN(number) ? number : written
 }

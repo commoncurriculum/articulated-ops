@@ -22,7 +22,10 @@ import { changedWords, sameText, sameTextAndMarks, size, units } from "./word-di
  */
 export type Find = string | readonly string[]
 
-/** A node to rewrite in place, by its id. An attr left out of `attrs` keeps its value. */
+/**
+ * A node to rewrite in place, by its id. An attr left out of `attrs` keeps its value;
+ * `XmlReader.rewrite` gives every attr, since the XML leaves out attrs at their default.
+ */
 export type Rewrite =
   | { kind: "text"; id: string; type: NodeType; attrs: Attrs; inline: readonly PMNode[] }
   | {
@@ -31,12 +34,15 @@ export type Rewrite =
       type: NodeType
       attrs: Attrs
       /** New blocks, and its current children, rewritten or kept, in their order. */
-      children: readonly (PMNode | Rewrite | Keep)[]
+      children: readonly (Rewrite | Keep | NewBlock)[]
     }
   | { kind: "leaf"; id: string; type: NodeType; attrs: Attrs }
 
 /** A child of a container being rewritten, left as it is. */
 export type Keep = { kind: "keep"; id: string }
+
+/** A block put into a container being rewritten. */
+export type NewBlock = { kind: "new"; node: PMNode }
 
 export type Op =
   /**
@@ -132,10 +138,12 @@ class Editing {
   }
 
   private replaceOp({ in: within, find, nth, content }: Extract<Op, { op: "replace" }>) {
-    const inheritMarks = content.every((node) => node.isText && node.marks.length === 0)
+    const marks = content.every((node) => node.isText && node.marks.length === 0)
+      ? "inherit"
+      : "as-written"
     if (find !== undefined) {
       const { block, start, end } = this.find(within, find, nth)
-      return this.replaceInline(block, start, end, content, inheritMarks)
+      return this.replaceInline(block, start, end, content, marks)
     }
 
     const block = this.locate(within)
@@ -144,7 +152,7 @@ class Editing {
         `${within} is a <${block.node.type.name}>, not a text block; replace without find rewrites one text block`,
       )
     }
-    this.replaceInline(block, 0, block.node.content.size, content, inheritMarks)
+    this.replaceInline(block, 0, block.node.content.size, content, marks)
   }
 
   private markOp({ in: within, find, nth, action, mark }: Extract<Op, { op: "mark" }>) {
@@ -242,7 +250,7 @@ class Editing {
       if (!isEqual(node.attrs[name], value)) this.setAttribute(located, name, value)
     }
     if (rewrite.kind === "text") {
-      this.replaceInline(located, 0, node.content.size, rewrite.inline, false)
+      this.replaceInline(located, 0, node.content.size, rewrite.inline, "as-written")
     } else if (rewrite.kind === "container") {
       this.rewriteChildren(rewrite.id, rewrite.children, located)
     }
@@ -254,11 +262,12 @@ class Editing {
    */
   private rewriteChildren(
     id: string,
-    written: readonly (PMNode | Rewrite | Keep)[],
+    written: readonly (Rewrite | Keep | NewBlock)[],
     { node, pos }: Located,
   ): void {
     const children: Located[] = []
     node.forEach((child, offset) => children.push({ node: child, pos: pos + 1 + offset }))
+    const childAt = new Map(children.map((child) => [child.pos, child]))
     const kept = new Set<Located>()
     let cursor = pos + 1
     let pending: PMNode[] = []
@@ -270,21 +279,20 @@ class Editing {
     }
 
     for (const child of written) {
-      if (!("kind" in child)) {
-        pending.push(child)
+      if (child.kind === "new") {
+        pending.push(child.node)
         continue
       }
-      const existing = this.locate(child.id)
-      const index = children.findIndex((c) => c.pos === existing.pos)
-      if (index === -1) {
+      const existing = childAt.get(this.locate(child.id).pos)
+      if (!existing) {
         throw new Refusal(`${child.id} is not a child of ${id}; rewrite can't move nodes`)
       }
       if (existing.pos < cursor) {
         throw new Refusal(`${child.id} is out of order; rewrite can't move nodes`)
       }
       flush()
-      kept.add(children[index])
-      if (child.kind !== "keep") this.rewriteNode(child, children[index])
+      kept.add(existing)
+      if (child.kind !== "keep") this.rewriteNode(child, existing)
       cursor = existing.pos + existing.node.nodeSize
     }
     flush()
@@ -301,28 +309,29 @@ class Editing {
 
   /**
    * Replaces the text from `start` to `end` of `block` with `inline`, changing only the whole
-   * words that differ, so unchanged words keep their ids. With `inheritMarks`, text is compared
-   * without marks, and the new words take the marks every character they replace had, or with
-   * nothing replaced the marks of the character before.
+   * words that differ, so unchanged words keep their ids. With `marks: "inherit"`, text is
+   * compared without marks, and the new words take the marks every character they replace had,
+   * or with nothing replaced the marks of the character before.
    */
   private replaceInline(
     block: Located,
     start: number,
     end: number,
     inline: readonly PMNode[],
-    inheritMarks: boolean,
+    marks: "inherit" | "as-written",
   ): void {
     const old = units(block.node.content.cut(start, end))
     const next = units(Fragment.from(inline))
-    const { prefix, suffix } = changedWords(old, next, inheritMarks ? sameText : sameTextAndMarks)
+    const same = marks === "inherit" ? sameText : sameTextAndMarks
+    const { prefix, suffix } = changedWords(old, next, same)
     if (prefix === old.length && prefix === next.length) return
 
     const from = block.pos + 1 + start + size(old.slice(0, prefix))
     const to = block.pos + 1 + end - size(old.slice(old.length - suffix))
     let middle = next.slice(prefix, next.length - suffix)
-    if (inheritMarks) {
-      const marks = this.inheritedMarks(block, from, to)
-      middle = middle.map((unit) => unit.mark(marks))
+    if (marks === "inherit") {
+      const inherited = this.inheritedMarks(block, from, to)
+      middle = middle.map((unit) => unit.mark(inherited))
     }
     this.replace(from, to, Fragment.from(middle), `replace text in <${block.node.type.name}>`)
   }

@@ -1,13 +1,14 @@
+import type { Transform } from "prosemirror-transform"
 import { describe, expect, it } from "vitest"
 
-import { blockIds } from "../src"
+import { blockIds, edit } from "../src"
 import {
-  applied,
   docWithIds,
   idsOf,
   paragraph,
   reader,
   refusal,
+  refused,
   schema,
   section,
   text,
@@ -25,11 +26,11 @@ const [warmUp, practice] = idsOf(doc, idList, "section")
 const [draw, share, page] = idsOf(doc, idList, "paragraph")
 const [warmUpTitle] = idsOf(doc, idList, "title")
 
-const steps = (tr: ReturnType<typeof applied>) => tr.steps.map((step) => step.toJSON())
+const steps = (tr: Transform) => tr.steps.map((step) => step.toJSON())
 
 describe("replace", () => {
   it("replaces only the word that changed, which takes the marks of what it replaces", () => {
-    const tr = applied(doc, idList, {
+    const tr = edit(doc, idList, {
       op: "replace",
       in: draw,
       find: "slices",
@@ -41,7 +42,7 @@ describe("replace", () => {
   })
 
   it("without find, rewrites a text block's whole text, stepping over the words that stay", () => {
-    const tr = applied(doc, idList, {
+    const tr = edit(doc, idList, {
       op: "replace",
       in: draw,
       content: [text("Draw a pizza cut into 8 slices.")],
@@ -52,7 +53,7 @@ describe("replace", () => {
   })
 
   it("uses content with marks as written", () => {
-    const tr = applied(doc, idList, {
+    const tr = edit(doc, idList, {
       op: "replace",
       in: share,
       find: "partner",
@@ -81,7 +82,7 @@ describe("find", () => {
         mark: schema.marks.bold.create(),
       }),
     ).toContain("add nth")
-    const tr = applied(doc, idList, {
+    const tr = edit(doc, idList, {
       op: "mark",
       in: warmUp,
       find: "partner",
@@ -94,7 +95,7 @@ describe("find", () => {
   })
 
   it("takes the first of several texts that's found", () => {
-    const tr = applied(doc, idList, {
+    const tr = edit(doc, idList, {
       op: "replace",
       in: share,
       find: ["nobody", "partner"],
@@ -121,7 +122,7 @@ describe("find", () => {
 
 describe("mark", () => {
   it("removes marks of the mark's type from the found text", () => {
-    const tr = applied(doc, idList, {
+    const tr = edit(doc, idList, {
       op: "mark",
       in: draw,
       find: "slices",
@@ -135,7 +136,7 @@ describe("mark", () => {
 
 describe("set", () => {
   it("sets attrs", () => {
-    const tr = applied(doc, idList, {
+    const tr = edit(doc, idList, {
       op: "set",
       blocks: [
         { id: warmUp, attrs: { color: "red" } },
@@ -147,7 +148,7 @@ describe("set", () => {
   })
 
   it("retypes a block, keeping the attrs its new type has", () => {
-    const tr = applied(doc, idList, {
+    const tr = edit(doc, idList, {
       op: "set",
       blocks: [{ id: share, type: schema.nodes.heading, attrs: { level: 3 } }],
     })
@@ -176,7 +177,7 @@ describe("insert", () => {
 
   it("puts blocks before, after, at the end of, and at the first place they fit in a block", () => {
     const at = (where: "before" | "after" | "start" | "end", id: string) =>
-      applied(doc, idList, { op: "insert", at: where, id, content: blocks }).doc
+      edit(doc, idList, { op: "insert", at: where, id, content: blocks }).doc
     expect(at("before", share).child(0).child(2).textContent).toBe("New.")
     expect(at("after", share).child(0).child(3).textContent).toBe("New.")
     expect(at("end", practice).child(1).lastChild!.textContent).toBe("New.")
@@ -197,7 +198,7 @@ describe("insert", () => {
 
 describe("delete", () => {
   it("deletes each block once, even when it's also inside another one being deleted", () => {
-    const tr = applied(doc, idList, { op: "delete", ids: [share, warmUp] })
+    const tr = edit(doc, idList, { op: "delete", ids: [share, warmUp] })
     expect(tr.doc.childCount).toBe(1)
     expect(tr.doc.child(0).attrs.id).toBe("Practice")
   })
@@ -210,7 +211,7 @@ describe("delete", () => {
 describe("split", () => {
   it("ends the block before the id and starts the new one with the rest", () => {
     const into = schema.nodes.section.create({ id: "new" }, schema.nodes.title.create())
-    const tr = applied(doc, idList, { op: "split", before: share, into })
+    const tr = edit(doc, idList, { op: "split", before: share, into })
     expect(tr.doc.childCount).toBe(3)
     expect(tr.doc.child(0).childCount).toBe(2)
     expect(tr.doc.child(1).attrs.id).toBe("new")
@@ -227,7 +228,7 @@ describe("split", () => {
 
 describe("join", () => {
   it("joins two neighboring text blocks with the separator between", () => {
-    const tr = applied(doc, idList, { op: "join", first: draw, second: share, separator: " " })
+    const tr = edit(doc, idList, { op: "join", first: draw, second: share, separator: " " })
     expect(tr.doc.child(0).child(1).textContent).toBe(
       "Draw a pizza cut into 4 slices. Share with a partner.",
     )
@@ -245,12 +246,16 @@ describe("join", () => {
 
 describe("rewrite", () => {
   it("diffs changed text, keeps <keep>, puts new blocks in and takes missing ones out", () => {
-    const nodes = reader.rewrite(`<section id="${warmUp}">
-      <keep id="${warmUpTitle}"/>
-      <paragraph>Look at the picture.</paragraph>
-      <paragraph id="${draw}">Draw a pizza cut into 8 <bold>slices</bold>.</paragraph>
-    </section>`)
-    const tr = applied(doc, idList, { op: "rewrite", nodes })
+    const nodes = reader.rewrite(
+      `<section id="${warmUp}">
+        <keep id="${warmUpTitle}"/>
+        <paragraph>Look at the picture.</paragraph>
+        <paragraph id="${draw}">Draw a pizza cut into 8 <bold>slices</bold>.</paragraph>
+      </section>`,
+      doc,
+      idList,
+    )
+    const tr = edit(doc, idList, { op: "rewrite", nodes })
     const card = tr.doc.child(0)
     expect(card.childCount).toBe(3)
     expect(card.child(1).textContent).toBe("Look at the picture.")
@@ -260,21 +265,23 @@ describe("rewrite", () => {
   })
 
   it("sets attrs that changed, and puts back defaults for attrs left out", () => {
-    const colored = applied(doc, idList, {
+    const colored = edit(doc, idList, {
       op: "set",
       blocks: [{ id: warmUp, attrs: { color: "red" } }],
     }).doc
     const nodes = reader.rewrite(
       `<section id="${warmUp}" owner.id="o1"><keep id="${warmUpTitle}"/></section>`,
+      colored,
+      idList,
     )
-    const card = applied(colored, idList, { op: "rewrite", nodes }).doc.child(0)
+    const card = edit(colored, idList, { op: "rewrite", nodes }).doc.child(0)
     expect(card.attrs).toEqual({ id: "Warm-up", color: null, owner: { id: "o1" } })
     expect(card.childCount).toBe(1)
   })
 
   it("refuses moves, children of other blocks, retypes and nesting", () => {
     const rewrite = (xml: string) =>
-      refusal(doc, idList, { op: "rewrite", nodes: reader.rewrite(xml) })
+      refused(() => edit(doc, idList, { op: "rewrite", nodes: reader.rewrite(xml, doc, idList) }))
     expect(
       rewrite(
         `<section id="${warmUp}"><keep id="${warmUpTitle}"/><keep id="${share}"/><keep id="${draw}"/></section>`,

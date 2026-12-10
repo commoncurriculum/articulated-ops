@@ -1,7 +1,9 @@
+import { IdList } from "articulated"
+import { Schema } from "prosemirror-model"
 import { describe, expect, it } from "vitest"
 
-import { findFromXml, textFromXml, toXml } from "../src/xml"
-import { attributesXml, writtenAttributes } from "../src/xml/attributes"
+import { edit } from "../src"
+import { toXml, XmlReader } from "../src/xml"
 import { docWithIds, paragraph, parser, reader, refused, schema, section, text } from "./support"
 
 const mention = schema.nodes.mention.create({ name: "Ada" })
@@ -113,14 +115,44 @@ describe("XmlReader", () => {
     expect(refusedAttrs([["my color", "a"]])).toContain(`can't have an attribute named "my color"`)
   })
 
-  it("writes attrs as dotted paths that read back to the same values", () => {
-    const attrs = { owner: { id: "a\tb  c", since: 3 }, tags: ["x", "y"], color: "red" }
-    const xml = attributesXml(attrs, { owner: {}, tags: {}, color: {} })
-    const parsed = parser.parseFromString(`<n${xml}/>`, "text/xml").documentElement!.attributes
-    expect(Object.fromEntries(writtenAttributes(Array.from(parsed), "n"))).toEqual({
-      color: "red",
-      owner: { id: "a\tb  c", since: "3" },
-      tags: ["x", "y"],
+  it("reads its own XML back unchanged, with no zod fields to type the attrs", () => {
+    const plain = new Schema({
+      nodes: {
+        doc: { content: "figure*" },
+        figure: {
+          content: "inline*",
+          attrs: {
+            meta: { default: null },
+            width: { default: null },
+            tags: { default: [] },
+            alt: {},
+            list: { default: null },
+            caption: { default: "" },
+          },
+        },
+        text: { group: "inline" },
+        mention: { group: "inline", inline: true, attrs: { name: { default: "" } } },
+      },
+    })
+    const figure = plain.nodes.figure.create(
+      {
+        meta: { a: "b", n: 2 },
+        width: 300,
+        tags: ["007", "x"],
+        alt: "42",
+        list: [],
+        caption: "a\tb  c",
+      },
+      [plain.text("use <paragraph> & <figure> here "), plain.nodes.mention.create({ name: "a>b" })],
+    )
+    const doc = plain.nodes.doc.create(null, figure)
+    const idList = IdList.new().insertAfter(null, { bunchId: "p", counter: 0 }, doc.content.size)
+    const written = toXml(doc, idList).replace(/^<doc>|<\/doc>$/g, "")
+    const plainReader = new XmlReader({ schema: plain, parser })
+    const nodes = plainReader.rewrite(written, doc, idList)
+    expect(edit(doc, idList, { op: "rewrite", nodes }).steps).toEqual([])
+    expect(nodes[0]).toMatchObject({
+      attrs: { meta: { a: "b", n: 2 }, width: 300, tags: ["007", "x"], alt: "42", list: [] },
     })
   })
 
@@ -144,13 +176,15 @@ describe("XmlReader", () => {
   it("reads a rewrite: ids, kept nodes, new blocks, and defaults for attrs left out", () => {
     const [rewrite] = reader.rewrite(
       '<section id="base:0"><keep id="base:1"/><paragraph>New</paragraph></section>',
+      doc,
+      idList,
     )
     expect(rewrite).toMatchObject({
       kind: "container",
       id: "base:0",
       type: schema.nodes.section,
       attrs: { color: null, owner: null },
-      children: [{ kind: "keep", id: "base:1" }, expect.anything()],
+      children: [{ kind: "keep", id: "base:1" }, { kind: "new" }],
     })
   })
 
@@ -173,23 +207,28 @@ describe("XmlReader", () => {
     expect(refused(() => reader.blocks("<note><divider/></note>"))).toContain(
       "<note> cannot hold that content",
     )
-    expect(refused(() => reader.rewrite("<paragraph>x</paragraph>"))).toContain(
-      "but <paragraph> has none",
-    )
-    expect(refused(() => reader.rewrite('<section id="base:0"><keep/></section>'))).toBe(
+    const rewrite = (xml: string) => refused(() => reader.rewrite(xml, doc, idList))
+    expect(rewrite("<paragraph>x</paragraph>")).toContain("but <paragraph> has none")
+    expect(rewrite('<section id="base:0"><keep/></section>')).toBe(
       "<keep> takes the id of the node it keeps",
     )
-    expect(refused(() => reader.rewrite('<keep id="base:1"/>'))).toBe(
+    expect(rewrite('<keep id="base:1"/>')).toBe(
       "<keep> goes inside a node being rewritten, in place of a child",
+    )
+    expect(rewrite('<paragraph id="base:10">&lt;bold&gt;x</paragraph>')).toContain(
+      "escaped <bold> tag",
     )
   })
 })
 
 describe("find text copied from the XML", () => {
-  it("drops tags and undoes escapes, then falls back to the text as written", () => {
-    expect(textFromXml('Tom &amp; <mention name="Ada"/> <bold>hi</bold>')).toBe("Tom & ￼ hi")
-    expect(findFromXml("Tom &amp; Ada")).toEqual(["Tom & Ada", "Tom &amp; Ada"])
-    expect(findFromXml("plain")).toBe("plain")
+  it("reads the text with each inline node as one character, then as written", () => {
+    expect(reader.find('Tom &amp; <mention name="a>b"/> <bold>hi</bold>')).toEqual([
+      "Tom & ￼ hi",
+      'Tom &amp; <mention name="a>b"/> <bold>hi</bold>',
+    ])
+    expect(reader.find("plain")).toBe("plain")
+    expect(reader.find("Tom & Ada")).toBe("Tom & Ada")
   })
 })
 

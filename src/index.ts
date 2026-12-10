@@ -4,6 +4,7 @@ export {
   type Find,
   type Keep,
   type Located,
+  type NewBlock,
   type Op,
   type Rewrite,
 } from "./edit"

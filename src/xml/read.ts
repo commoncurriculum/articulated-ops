@@ -1,20 +1,19 @@
+import type { IdList } from "articulated"
 import type { Attrs, Mark, MarkType, Node as PMNode, NodeType, Schema } from "prosemirror-model"
-import * as z from "zod"
+import type * as z from "zod"
 
-import type { Find, Keep, Rewrite } from "../edit"
+import { type Find, type Keep, locateBlock, type NewBlock, type Rewrite } from "../edit"
 import { Refusal } from "../refusal"
 import { OBJECT_CHARACTER } from "../text"
-import {
-  type AttributeSpecs,
-  HIDDEN_ATTRIBUTES,
-  visibleDefaults,
-  type Written,
-  writtenAttributes,
-} from "./attributes"
-import { unescapeXml } from "./escape"
+import { type AttributeFields, readAttributes, visibleDefaults } from "./attributes"
 
-/** A DOMParser, or on a server xmldom's, which throws on XML that isn't well-formed. */
-export type XmlParser = Pick<globalThis.DOMParser, "parseFromString">
+/**
+ * A DOMParser, or on a server xmldom's, which throws on XML that isn't well-formed. Its document
+ * element is read through the DOM Element API, which xmldom's types don't declare as such.
+ */
+export interface XmlParser {
+  parseFromString(source: string, type: "text/xml"): { documentElement: object | null }
+}
 
 export interface XmlReaderOptions {
   schema: Schema
@@ -23,20 +22,6 @@ export interface XmlReaderOptions {
   attrSchemas?: { readonly [type: string]: z.ZodObject }
   /** The attrs every new node of a type is created with, such as a fresh id of its own. */
   newAttrs?: (type: NodeType) => Attrs
-}
-
-/** Text copied from the XML, tags dropped and escapes undone. */
-export function textFromXml(xml: string): string {
-  return unescapeXml(xml.replace(/<[^>]*\/>/g, OBJECT_CHARACTER).replace(/<[^>]*>/g, ""))
-}
-
-/**
- * A find copied from the XML: its text with tags dropped and escapes undone, then as written,
- * so `&amp;` finds the `&` the XML shows that way.
- */
-export function findFromXml(xml: string): Find {
-  const plain = textFromXml(xml)
-  return plain !== xml && plain !== "" ? [plain, xml] : xml
 }
 
 const ELEMENT_NODE = 1
@@ -63,7 +48,7 @@ export class XmlReader {
    * they are part of the new text.
    */
   inline(source: string, { trim }: { trim: boolean }): PMNode[] {
-    return this.inlineFrom(this.parse(source), trim)
+    return this.inlineFrom(this.parse(source), trim, "")
   }
 
   /** Blocks written without ids. */
@@ -72,10 +57,10 @@ export class XmlReader {
   }
 
   /**
-   * Nodes written with their ids, for the rewrite op. An attr the XML leaves out is its default,
-   * as `toXml` leaves out attrs at their default.
+   * Nodes of `doc`, whose ids are `idList`, written with their ids, for the rewrite op. An attr
+   * the XML leaves out is its default, as `toXml` leaves out attrs at their default.
    */
-  rewrite(source: string): Rewrite[] {
+  rewrite(source: string, doc: PMNode, idList: IdList): Rewrite[] {
     return childElements(
       this.parse(source),
       "outside a node; rewrite holds nodes written with their ids",
@@ -88,33 +73,37 @@ export class XmlReader {
           `rewrite holds nodes written with their ids, but <${element.nodeName}> has none`,
         )
       }
-      return this.rewriteFrom(element)
+      return this.rewriteFrom(element, doc, idList)
     })
   }
 
   /**
-   * Written attributes as typed attrs. An object or array attr is written one XML attribute per
-   * leaf, named by its path. An attribute with a zod field is read by the field's type and
-   * checked against it; any other is typed like its default.
+   * A find copied from the XML: its text, with each inline node as one object character, then
+   * as written, so `&amp;` finds the `&` the XML shows that way. A find that isn't well-formed
+   * XML, such as a bare `&`, is only as written.
+   */
+  find(xml: string): Find {
+    let plain: string
+    try {
+      plain = this.textOf(this.parse(xml))
+    } catch (error) {
+      if (error instanceof Refusal) return xml
+      throw error
+    }
+    return plain !== xml && plain !== "" ? [plain, xml] : xml
+  }
+
+  /**
+   * Written attributes as typed attrs. An attr with a zod field is read by it; any other is
+   * typed like its value in `current`, or else like its default.
    */
   attributes(
     attributes: Iterable<{ name: string; value: string }>,
     type: NodeType | MarkType,
+    current?: Attrs,
   ): Attrs {
-    const specs: AttributeSpecs = type.spec.attrs ?? {}
-    const owner = type.name
-    const fields = this.attrSchemas[type.name]?.shape ?? {}
-    const attrs: Record<string, unknown> = {}
-    for (const [name, written] of writtenAttributes(attributes, owner)) {
-      if (!Object.hasOwn(specs, name) || HIDDEN_ATTRIBUTES.has(name)) {
-        throw new Refusal(`<${owner}> has no attribute "${name}"`)
-      }
-      const field = fields[name] as z.ZodType | undefined
-      attrs[name] = field
-        ? castToField(field, written, owner, name)
-        : castToDefault(specs[name].default, written, owner, name)
-    }
-    return attrs
+    const fields = (this.attrSchemas[type.name]?.shape ?? {}) as AttributeFields
+    return readAttributes(attributes, type, fields, current)
   }
 
   /** A type a block can have: not inline, and not the doc. */
@@ -126,7 +115,8 @@ export class XmlReader {
   private parse(source: string): Element {
     let root: Element | null
     try {
-      root = this.parser.parseFromString(`<root>${source}</root>`, "text/xml").documentElement
+      root = this.parser.parseFromString(`<root>${source}</root>`, "text/xml")
+        .documentElement as Element | null
     } catch (error) {
       throw new Refusal(
         `content is not valid XML: ${(error as Error).message.split("\n")[0].trim()}`,
@@ -138,56 +128,79 @@ export class XmlReader {
     return root
   }
 
-  private rewriteFrom(element: Element): Rewrite {
+  private textOf(parent: Element): string {
+    let text = ""
+    for (const child of Array.from(parent.childNodes)) {
+      if (isText(child)) text += child.textContent ?? ""
+      else if (child.nodeType === ELEMENT_NODE) {
+        const node = this.schema.nodes[child.nodeName]
+        text += node?.isInline && !node.isText ? OBJECT_CHARACTER : this.textOf(child as Element)
+      }
+    }
+    return text
+  }
+
+  private rewriteFrom(element: Element, doc: PMNode, idList: IdList): Rewrite {
     const id = element.getAttribute("id")!
     const type = this.blockType(element.nodeName)
     if (!type) throw new Refusal(`<${element.nodeName}> is not a block`)
+    const current = locateBlock(doc, idList, id).node
     const written = Array.from(element.attributes).filter(({ name }) => name !== "id")
-    const attrs = { ...visibleDefaults(type.spec.attrs), ...this.attributes(written, type) }
+    const attrs = {
+      ...visibleDefaults(type.spec.attrs),
+      ...this.attributes(written, type, current.attrs),
+    }
     if (type.isLeaf) {
       refuseLeafContent(element)
       return { kind: "leaf", id, type, attrs }
     }
     if (type.inlineContent) {
-      return { kind: "text", id, type, attrs, inline: this.inlineFrom(element, true) }
+      const inline = this.inlineFrom(element, true, current.textContent)
+      return { kind: "text", id, type, attrs, inline }
     }
     const children = childElements(
       element,
       `inside ${id} but outside a block; wrap it in a block`,
-    ).map((child): PMNode | Rewrite | Keep => {
+    ).map((child): Rewrite | Keep | NewBlock => {
       if (child.nodeName === "keep") {
         const kept = child.getAttribute("id")
         if (!kept) throw new Refusal("<keep> takes the id of the node it keeps")
         return { kind: "keep", id: kept }
       }
-      return child.hasAttribute("id") ? this.rewriteFrom(child) : this.blockFrom(child)
+      return child.hasAttribute("id")
+        ? this.rewriteFrom(child, doc, idList)
+        : { kind: "new", node: this.blockFrom(child) }
     })
     return { kind: "container", id, type, attrs, children }
   }
 
-  private inlineFrom(parent: Element, trim: boolean): PMNode[] {
-    const nodes = this.inlineChildren(parent, [])
+  /** `existing` is text already in the doc, whose literal tags are read back as text. */
+  private inlineFrom(parent: Element, trim: boolean, existing: string): PMNode[] {
+    const nodes = this.inlineChildren(parent, [], existing)
     if (!trim) return nodes
-    const trimmed: (PMNode | null)[] = [...nodes]
     const first = nodes[0]
-    if (first?.isText) trimmed[0] = this.withText(first, first.text!.trimStart())
-    const last = trimmed.at(-1)
-    if (last?.isText) trimmed[trimmed.length - 1] = this.withText(last, last.text!.trimEnd())
-    return trimmed.filter((node) => node !== null)
+    if (first?.isText) {
+      const text = first.text!.trimStart()
+      if (text === "") nodes.shift()
+      else nodes[0] = this.schema.text(text, first.marks)
+    }
+    const last = nodes.at(-1)
+    if (last?.isText) {
+      const text = last.text!.trimEnd()
+      if (text === "") nodes.pop()
+      else nodes[nodes.length - 1] = this.schema.text(text, last.marks)
+    }
+    return nodes
   }
 
-  private withText(node: PMNode, text: string): PMNode | null {
-    return text === "" ? null : this.schema.text(text, node.marks)
-  }
-
-  private inlineChildren(parent: Element, marks: readonly Mark[]): PMNode[] {
+  private inlineChildren(parent: Element, marks: readonly Mark[], existing: string): PMNode[] {
     const nodes: PMNode[] = []
     // Some DOM implementations split text at each entity, so join a run of text nodes first.
     let pending = ""
     const flushText = () => {
       const text = pending.replace(/\s*\n\s*/g, " ")
       pending = ""
-      this.refuseEscapedTags(text)
+      this.refuseEscapedTags(text, existing)
       if (text !== "") nodes.push(this.schema.text(text, marks))
     }
     for (const child of Array.from(parent.childNodes)) {
@@ -201,7 +214,9 @@ export class XmlReader {
         const markType = this.schema.marks[element.nodeName]
         if (markType) {
           const attrs = this.attributes(element.attributes, markType)
-          nodes.push(...this.inlineChildren(element, markType.create(attrs).addToSet(marks)))
+          nodes.push(
+            ...this.inlineChildren(element, markType.create(attrs).addToSet(marks), existing),
+          )
           continue
         }
         const nodeType = this.schema.nodes[element.nodeName]
@@ -241,7 +256,7 @@ export class XmlReader {
       refuseLeafContent(element)
       return []
     }
-    return type.inlineContent ? this.inlineFrom(element, true) : this.blocksFrom(element)
+    return type.inlineContent ? this.inlineFrom(element, true, "") : this.blocksFrom(element)
   }
 
   private createNode(
@@ -257,10 +272,10 @@ export class XmlReader {
     }
   }
 
-  /** Escaped tags (`&lt;bold&gt;`) would land in the doc as literal text. */
-  private refuseEscapedTags(text: string): void {
-    for (const [, name] of text.matchAll(/<\/?([A-Za-z]+)[\s/>]/g)) {
-      if (this.schema.marks[name] || this.schema.nodes[name]) {
+  /** An escaped tag (`&lt;bold&gt;`) that isn't already in the doc's text is a tag gone wrong. */
+  private refuseEscapedTags(text: string, existing: string): void {
+    for (const [tag, name] of text.matchAll(/<\/?([A-Za-z]+)[\s/>]/g)) {
+      if ((this.schema.marks[name] || this.schema.nodes[name]) && !existing.includes(tag)) {
         throw new Refusal(
           `the text holds an escaped <${name}> tag; write tags as XML, not escaped (&lt;)`,
         )
@@ -294,108 +309,4 @@ function refuseLeafContent(element: Element): void {
   if (childElements(element, `inside <${name}>, which ${rule}`).length > 0) {
     throw new Refusal(`<${name}> ${rule}`)
   }
-}
-
-function castToField(field: z.ZodType, written: Written, owner: string, name: string): unknown {
-  const parsed = field.safeParse(rawFieldValue(field, written))
-  if (!parsed.success) {
-    const issue = parsed.error.issues[0]
-    const message = issue?.message ?? "invalid"
-    if (typeof written === "string") {
-      throw new Refusal(`${owner} ${name} can't be "${written}": ${message}`)
-    }
-    const path = [name, ...(issue?.path ?? [])].join(".")
-    throw new Refusal(`${owner} ${path} is invalid: ${message}`)
-  }
-  return parsed.data
-}
-
-/** The type a field holds once its optional, default and similar wrappers are taken off. */
-function baseType(field: z.ZodType): z.ZodType {
-  if (
-    field instanceof z.ZodOptional ||
-    field instanceof z.ZodNullable ||
-    field instanceof z.ZodDefault ||
-    field instanceof z.ZodPrefault ||
-    field instanceof z.ZodCatch ||
-    field instanceof z.ZodReadonly ||
-    field instanceof z.ZodNonOptional
-  ) {
-    return baseType(field.unwrap() as z.ZodType)
-  }
-  return field
-}
-
-/** The written text as the value the field parses; zod reports anything that doesn't fit. */
-function rawFieldValue(field: z.ZodType, written: Written): unknown {
-  const base = baseType(field)
-  if (Array.isArray(written)) {
-    return base instanceof z.ZodArray
-      ? written.map((item) => rawFieldValue(base.element as z.ZodType, item))
-      : written
-  }
-  if (typeof written === "object") {
-    if (base instanceof z.ZodObject) {
-      const shape = base.shape as Record<string, z.ZodType>
-      return Object.fromEntries(
-        Object.entries(written).map(([key, value]) => [
-          key,
-          shape[key] ? rawFieldValue(shape[key], value) : value,
-        ]),
-      )
-    }
-    if (base instanceof z.ZodRecord) {
-      const values = base.valueType as z.ZodType
-      return Object.fromEntries(
-        Object.entries(written).map(([key, value]) => [key, rawFieldValue(values, value)]),
-      )
-    }
-    return written
-  }
-  if (written === "null" && field.safeParse(null).success) return null
-  if (base instanceof z.ZodBoolean) {
-    if (written === "true") return true
-    if (written === "false") return false
-  }
-  if (base instanceof z.ZodNumber && written.trim() !== "") return Number(written)
-  return written
-}
-
-function castToDefault(sample: unknown, written: Written, owner: string, name: string): unknown {
-  if (typeof written !== "string") {
-    if (sample === undefined || (sample !== null && typeof sample === "object")) {
-      return untyped(written)
-    }
-    throw new Refusal(`${owner} ${name} is one attribute, not ${name}.<key> attributes`)
-  }
-  if (written === "null" && sample === null) return null
-  if (typeof sample === "number") {
-    const number = Number(written)
-    if (written.trim() === "" || Number.isNaN(number)) {
-      throw new Refusal(`${owner} ${name} is a number, not "${written}"`)
-    }
-    return number
-  }
-  if (typeof sample === "boolean") {
-    if (written !== "true" && written !== "false") {
-      throw new Refusal(`${owner} ${name} is true or false, not "${written}"`)
-    }
-    return written === "true"
-  }
-  if (sample !== null && typeof sample === "object") {
-    throw new Refusal(`${owner} ${name} is written as ${name}.<key> attributes`)
-  }
-  return sample === undefined ? untyped(written) : written
-}
-
-/** Text with no field or default to type it. */
-function untyped(written: Written): unknown {
-  if (Array.isArray(written)) return written.map(untyped)
-  if (typeof written === "object") {
-    return Object.fromEntries(Object.entries(written).map(([key, value]) => [key, untyped(value)]))
-  }
-  if (written === "null") return null
-  if (written === "true" || written === "false") return written === "true"
-  const number = Number(written)
-  return written.trim() !== "" && !Number.isNaN(number) ? number : written
 }
