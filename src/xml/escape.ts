@@ -16,7 +16,7 @@ function escape(value: string, special: RegExp): string {
  */
 const LINE_ENDS = `\\r${String.fromCharCode(0x85, 0x2028, 0x2029)}`
 const TEXT_SPECIAL = new RegExp(`[&<${LINE_ENDS}]|(?<=\\]\\])>`, "g")
-const DOUBLE_QUOTED_SPECIAL = new RegExp(`[&<"\\t\\n${LINE_ENDS}]`, "g")
+const DOUBLE_QUOTED_SPECIAL = new RegExp(`[&<\\t\\n${LINE_ENDS}]`, "g")
 const SINGLE_QUOTED_SPECIAL = new RegExp(`[&<'\\t\\n${LINE_ENDS}]`, "g")
 
 /** Text as XML: `>` only after `]]`, where it would close a CDATA section. */

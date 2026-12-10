@@ -500,6 +500,19 @@ describe("attrs", () => {
     expect(reader.inline(`b ${placeholder}`, holding)[0]!.text).toBe(`b ${placeholder}`)
   })
 
+  it("keeps a block's own edge line breaks under pretty-printed indentation", () => {
+    const { doc: one, idList: ids } = docWithIds(
+      section("Card", paragraph(text("foo\n")), paragraph(text("\nbar"))),
+    )
+    const [tail, lead] = idsOf(one, ids, "paragraph")
+    const nodes = reader.rewrite(
+      `<paragraph id="${tail}">foo\n\n  </paragraph><paragraph id="${lead}">\n    \nbar\n  </paragraph>`,
+      one,
+      ids,
+    )
+    expect(edit(one, ids, { op: "rewrite", nodes }).steps).toEqual([])
+  })
+
   it("refuses <text>, which is written as text", () => {
     expect(refused(() => reader.inline("a<text/>b", paragraph()))).toBe(
       "<text> is not a mark or an inline node",

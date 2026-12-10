@@ -218,13 +218,19 @@ export class XmlReader {
         `${OBJECT_CHARACTER} stands for an inline node only in a find; write the node as its element`,
       )
     }
-    return this.refuseEscapedTags(nodes, existing, holders)
+    this.refuseEscapedTags(nodes, existing, holders)
+    return nodes
   }
 
   private trimLineBreaks(nodes: PMNode[], existing: string): void {
-    this.trimEnd(nodes, 0, /^[ \t\r\n]*\n[ \t\r\n]*/, (lead) => existing.startsWith(lead))
-    this.trimEnd(nodes, nodes.length - 1, /[ \t\r\n]*\n[ \t\r\n]*$/, (tail) =>
-      existing.endsWith(tail),
+    // Keeps the block's own edge whitespace where it sits next to the text, under any indentation.
+    const lead = /^[ \t\r\n]*/.exec(existing)![0]
+    const tail = /[ \t\r\n]*$/.exec(existing)![0]
+    this.trimEnd(nodes, 0, /^[ \t\r\n]*\n[ \t\r\n]*/, (written) =>
+      existing.startsWith(written) ? written : written.endsWith(lead) ? lead : "",
+    )
+    this.trimEnd(nodes, nodes.length - 1, /[ \t\r\n]*\n[ \t\r\n]*$/, (written) =>
+      existing.endsWith(written) ? written : written.startsWith(tail) ? tail : "",
     )
   }
 
@@ -232,13 +238,15 @@ export class XmlReader {
     nodes: PMNode[],
     index: number,
     breaks: RegExp,
-    kept: (match: string) => boolean,
+    kept: (written: string) => string,
   ): void {
     const node = nodes[index]
     if (!node?.isText) return
     const match = breaks.exec(node.text!)
-    if (!match || kept(match[0])) return
-    const text = node.text!.replace(breaks, "")
+    if (!match) return
+    const keep = kept(match[0])
+    if (keep === match[0]) return
+    const text = node.text!.replace(breaks, keep)
     if (text === "") nodes.splice(index, 1)
     else nodes[index] = this.schema.text(text, node.marks)
   }
@@ -319,11 +327,7 @@ export class XmlReader {
    * Text read as `<bold>`, a tag the holders could hold, was escaped by mistake, unless the text
    * already there holds it too.
    */
-  private refuseEscapedTags(
-    nodes: PMNode[],
-    existing: string,
-    holders: readonly NodeType[],
-  ): PMNode[] {
+  private refuseEscapedTags(nodes: PMNode[], existing: string, holders: readonly NodeType[]): void {
     const held = (name: string) => {
       const mark = this.schema.marks[name]
       const node = this.schema.nodes[name]
@@ -346,7 +350,6 @@ export class XmlReader {
       if (node.isText) refuse(node.text!)
       else node.descendants((child) => void (child.isText && refuse(child.text!)))
     }
-    return nodes
   }
 }
 
