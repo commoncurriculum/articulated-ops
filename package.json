@@ -1,0 +1,42 @@
+{
+  "name": "articulated-ops",
+  "version": "0.1.0",
+  "description": "Edit a ProseMirror document by articulated ids",
+  "license": "MIT",
+  "files": [
+    "src"
+  ],
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./xml": "./src/xml/index.ts"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "lint": "pnpm run \"/^lint:.*/\"",
+    "lint:tsc": "tsc --noEmit && tsc --noEmit -p tsconfig.src.json",
+    "lint:oxlint": "oxlint",
+    "lint:oxfmt": "oxfmt --check .",
+    "fmt": "oxfmt ."
+  },
+  "dependencies": {
+    "@types/lodash-es": "^4.17.12",
+    "lodash-es": "^4.17.21"
+  },
+  "devDependencies": {
+    "@xmldom/xmldom": "^0.9.10",
+    "articulated": "^1.4.0",
+    "oxfmt": "^0.82.0",
+    "oxlint": "^1.97.0",
+    "prosemirror-model": "^1.25.12",
+    "prosemirror-transform": "^1.12.4",
+    "typescript": "^5.9.0",
+    "vitest": "^5.1.2",
+    "zod": "^4.5.4"
+  },
+  "peerDependencies": {
+    "articulated": "^1.4.0",
+    "prosemirror-model": "^1.25.0",
+    "prosemirror-transform": "^1.12.0"
+  }
+}
