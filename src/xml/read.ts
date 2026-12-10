@@ -14,7 +14,7 @@ import type { Keep, Rewrite } from "../edit"
 import { locateBlock } from "../ids"
 import { kindOf } from "../kind"
 import { Refusal } from "../refusal"
-import { plainText, textBlocksIn } from "../text"
+import { OBJECT_CHARACTER, plainText, textBlocksIn } from "../text"
 import { type AttrSchema, ID_ATTRIBUTE, readAttributes, visibleDefaults } from "./attributes"
 
 /** The part of a DOM node the reader uses, so a DOMParser or xmldom's both fit. */
@@ -212,6 +212,12 @@ export class XmlReader {
   private inlineFrom(parent: XmlElement, { trim, existing, holders }: InlineOptions): PMNode[] {
     const nodes = this.inlineChildren(parent, [])
     if (trim) this.trimLineBreaks(nodes, existing)
+    const placeholder = nodes.some((node) => node.isText && node.text!.includes(OBJECT_CHARACTER))
+    if (placeholder && !existing.includes(OBJECT_CHARACTER)) {
+      throw new Refusal(
+        `${OBJECT_CHARACTER} stands for an inline node only in a find; write the node as its element`,
+      )
+    }
     return this.refuseEscapedTags(nodes, existing, holders)
   }
 

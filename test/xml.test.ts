@@ -488,6 +488,15 @@ describe("attrs", () => {
     )
   })
 
+  it("refuses the inline node placeholder written as text, unless the text already holds it", () => {
+    const placeholder = String.fromCharCode(0xfffc)
+    expect(refused(() => reader.inline(`Hi ${placeholder} there`, paragraph()))).toBe(
+      `${placeholder} stands for an inline node only in a find; write the node as its element`,
+    )
+    const holding = paragraph(text(`a ${placeholder}`))
+    expect(reader.inline(`b ${placeholder}`, holding)[0]!.text).toBe(`b ${placeholder}`)
+  })
+
   it("refuses <text>, which is written as text", () => {
     expect(refused(() => reader.inline("a<text/>b", paragraph()))).toBe(
       "<text> is not a mark or an inline node",

@@ -47,7 +47,7 @@ export function passesValidate(validate: string | ((value: unknown) => void), va
 export function refuseInvalidAttrs(type: NodeType | MarkType, attrs: Attrs): void {
   const specs = attrSpecs(type)
   for (const [name, value] of Object.entries(attrs)) {
-    const validate = Object.hasOwn(specs, name) ? specs[name]!.validate : undefined
+    const validate = specs[name]!.validate
     if (validate !== undefined && !passesValidate(validate, value)) {
       throw new Refusal(`<${type.name}> ${name} can't be ${JSON.stringify(value)}`)
     }
