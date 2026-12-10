@@ -330,6 +330,8 @@ describe("replace with plain text", () => {
     expect(linked(undefined, "see docs now and more.")).toEqual(["docs now"])
     expect(linked("docs now", "docs, now")).toEqual(["docs, now"])
     expect(linked("docs now", "docs now!")).toEqual(["docs now"])
+    expect(linked("docs", "docs and")).toEqual(["docs and now"])
+    expect(linked("now", "- now")).toEqual(["docs - now"])
   })
 
   it("finds only whole characters, so a find can't split an emoji", () => {

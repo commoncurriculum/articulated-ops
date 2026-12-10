@@ -1,5 +1,5 @@
 import type { IdList } from "articulated"
-import { isEqual, sortBy, uniqBy } from "lodash-es"
+import { isEqual, sortBy } from "lodash-es"
 import {
   type Attrs,
   Fragment,
@@ -7,6 +7,7 @@ import {
   type MarkType,
   type NodeType,
   type Node as PMNode,
+  type ResolvedPos,
   Slice,
 } from "prosemirror-model"
 import { ReplaceStep, Transform } from "prosemirror-transform"
@@ -165,26 +166,23 @@ class Editing {
 
   private deleteOp({ ids }: Extract<Op, { op: "delete" }>) {
     if (ids.length === 0) throw new Refusal("delete names no blocks")
-    const located = uniqBy(
+    // A run of neighbours goes in one step, as the content between steps may not be valid; a block
+    // inside one already going, or named twice, starts before the run's end.
+    const runs: { from: number; to: number; first: PMNode; count: number }[] = []
+    for (const { node, pos } of sortBy(
       ids.map((id) => this.locate(id)),
       "pos",
-    )
-    const outermost = located.filter(
-      (inner) => !located.some((outer) => outer !== inner && contains(outer, inner)),
-    )
-    // A run of neighbours goes in one step, as the content between steps may not be valid.
-    const runs: Located[][] = []
-    for (const block of sortBy(outermost, "pos")) {
+    )) {
       const run = runs.at(-1)
-      const last = run?.at(-1)
-      if (run && last && last.pos + last.node.nodeSize === block.pos) run.push(block)
-      else runs.push([block])
+      if (run && pos < run.to) continue
+      if (run && pos === run.to) {
+        run.to += node.nodeSize
+        run.count++
+      } else runs.push({ from: pos, to: pos + node.nodeSize, first: node, count: 1 })
     }
-    for (const run of runs) {
-      const first = run[0]!
-      const last = run.at(-1)!
-      const what = run.length === 1 ? `<${first.node.type.name}>` : "those blocks"
-      this.replace(first.pos, last.pos + last.node.nodeSize, Fragment.empty, `delete ${what}`)
+    for (const { from, to, first, count } of runs) {
+      const what = count === 1 ? `<${first.type.name}>` : "those blocks"
+      this.replace(from, to, Fragment.empty, `delete ${what}`)
     }
   }
 
@@ -293,7 +291,9 @@ class Editing {
 
     const at = block.pos + 1 + start
     const inherited =
-      diff.replaced.length > 0 ? commonMarks(diff.replaced) : insertedMarks(diff.before, diff.after)
+      diff.replaced.length > 0
+        ? commonMarks(diff.replaced)
+        : insertedMarks(diff.before ?? diff.after, block.node.resolve(start + diff.from))
     const middle = inheritMarks ? diff.middle.map((unit) => unit.mark(inherited)) : diff.middle
     this.replace(
       at + diff.from,
@@ -430,11 +430,11 @@ class Editing {
 }
 
 /** As ProseMirror continues marks: a mark that isn't inclusive only between two units holding it. */
-function insertedMarks(before: PMNode | undefined, after: PMNode | undefined): readonly Mark[] {
-  const marks = (before ?? after)?.marks ?? []
-  return marks.filter(
+function insertedMarks(source: PMNode | undefined, $at: ResolvedPos): readonly Mark[] {
+  const sides = [$at.nodeBefore?.marks, $at.nodeAfter?.marks]
+  return (source?.marks ?? []).filter(
     (mark) =>
-      mark.type.spec.inclusive !== false || (!!before && !!after && mark.isInSet(after.marks)),
+      mark.type.spec.inclusive !== false || sides.every((marks) => marks && mark.isInSet(marks)),
   )
 }
 
