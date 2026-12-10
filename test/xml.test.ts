@@ -605,6 +605,31 @@ describe("attrs", () => {
     }
   })
 
+  it("reads the marks written on a block that is all whitespace under pretty-printing", () => {
+    const changes = [
+      [[text("  ")], [text("  ", ["bold"])]],
+      [[text("  ", ["bold"])], [text("  ", ["highlight"])]],
+    ]
+    for (const [from, to] of changes) {
+      const { doc: one, idList: ids } = docWithIds(section("Card", paragraph(...from!)))
+      const [id] = idsOf(one, ids, "paragraph")
+      const target = docWithIds(section("Card", paragraph(...to!)))
+      const xml = toXml(target.doc, target.idList)
+      const open = xml.slice(
+        xml.indexOf("<paragraph"),
+        xml.indexOf(">", xml.indexOf("<paragraph")) + 1,
+      )
+      const inner = xml.slice(xml.indexOf(open) + open.length, xml.lastIndexOf("</paragraph>"))
+      const [node] = reader.rewrite(
+        `<paragraph id="${id}">\n      ${inner}\n    </paragraph>`,
+        one,
+        ids,
+      )
+      const tr = edit(one, ids, { op: "rewrite", nodes: [node!] })
+      expect(tr.doc.child(0).child(1).toJSON()).toEqual(paragraph(...to!).toJSON())
+    }
+  })
+
   it("doesn't let a comment split text", () => {
     expect(reader.blocks("<paragraph>\n<!-- c -->\n  a</paragraph>")[0]!.textContent).toBe("a")
   })
@@ -613,6 +638,7 @@ describe("attrs", () => {
     const start = performance.now()
     reader.blocks(`<paragraph>a${" ".repeat(80000)}b</paragraph>`)
     reader.blocks(`<paragraph>a${" \n".repeat(40000)}b</paragraph>`)
+    reader.blocks(`<paragraph>${" \n".repeat(40000)}b</paragraph>`)
     expect(performance.now() - start).toBeLessThan(200)
   })
 

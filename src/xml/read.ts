@@ -425,31 +425,36 @@ function edgeRun(nodes: readonly PMNode[], atEnd: boolean): { run: string; spans
 }
 
 /**
- * Written text that is all whitespace has no text to tell its two edges apart, so a block that is
- * all whitespace itself is found inside it where the pretty-printing would end: at the first
- * node's end or last line break, or the last node's start or first line break.
+ * Written text that is all whitespace has no text to tell pretty-printing from content, so only
+ * unmarked text at its edges is taken for pretty-printing, less the block's own edge whitespace.
  */
 function blankKeepingOwn(nodes: readonly PMNode[], existing: Fragment): PMNode[] | null {
-  const written = Fragment.from(nodes)
-  const text = written.textBetween(0, written.size)
-  if (!nodes.every((node) => node.isText) || !/^[ \t\r\n]*\n[ \t\r\n]*$/.test(text)) return null
-  const size = existing.size
-  const first = nodes[0]!.text!
-  const last = nodes.at(-1)!.text!
-  const starts = [
-    0,
-    first.length,
-    first.lastIndexOf("\n") + 1,
-    text.length - size,
-    text.length - last.length - size,
-    text.length - last.length + last.indexOf("\n") - size,
-  ]
-  for (const start of starts) {
-    if (start < 0 || start + size > text.length) continue
-    const kept = written.cut(start, start + size)
-    if (kept.eq(existing)) return kept.content.slice()
+  if (!nodes.every((node) => node.isText)) return null
+  const text = nodes.map((node) => node.text).join("")
+  if (/[^ \t\r\n]/.test(text) || !text.includes("\n")) return null
+  const schema = nodes[0]!.type.schema
+  const marked = nodes.flatMap((node, i) => (node.marks.length > 0 ? [i] : []))
+  const own = existing.childCount === 1 ? existing.firstChild! : null
+  if (marked.length === 0) {
+    const ownText = own?.isText && own.marks.length === 0 ? own.text! : ""
+    return ownText !== "" && text.includes(ownText) ? [schema.text(ownText)] : []
   }
-  return null
+  const [from, to] = [marked[0]!, marked.at(-1)!]
+  const blankAlone = own?.isText && own.marks.length === 0 && !/[^ \t\r\n]/.test(own.text!)
+  const ownEdge = (child: PMNode | null, space: RegExp) =>
+    !blankAlone && child?.isText && child.marks.length === 0 ? space.exec(child.text!)![0] : ""
+  const lead = ownEdge(existing.firstChild, LEADING_SPACE)
+  const tail = ownEdge(existing.lastChild, TRAILING_SPACE)
+  const edge = (outside: readonly PMNode[], keep: (written: string) => string) => {
+    const written = outside.map((node) => node.text).join("")
+    const kept = written.includes("\n") ? keep(written) : written
+    return kept === "" ? [] : [schema.text(kept)]
+  }
+  return [
+    ...edge(nodes.slice(0, from), (written) => (written.endsWith(lead) ? lead : "")),
+    ...nodes.slice(from, to + 1),
+    ...edge(nodes.slice(to + 1), (written) => (written.startsWith(tail) ? tail : "")),
+  ]
 }
 
 function excludesEither(a: Mark, b: Mark): boolean {
