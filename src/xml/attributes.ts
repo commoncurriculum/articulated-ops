@@ -145,8 +145,8 @@ function typedLike(
   name: string,
   written: string,
 ): unknown {
-  const expected = Array.isArray(sample) ? "array" : typeof sample
   if (sample === null || sample === undefined) return readings[0]
+  const expected = Array.isArray(sample) ? "array" : typeof sample
   const typed = readings.find(
     (value) => expected === (Array.isArray(value) ? "array" : typeof value),
   )

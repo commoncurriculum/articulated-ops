@@ -6,14 +6,14 @@ const ENTITIES: { readonly [char: string]: string } = {
   "'": "&apos;",
 }
 
-/**
- * Parsers turn a literal `\r` into `\n`, and one in an attribute into a space, as with `\t\n`;
- * xmldom does the same to U+0085, U+2028 and U+2029.
- */
 function escape(value: string, special: RegExp): string {
   return value.replace(special, (char) => ENTITIES[char] ?? `&#${char.charCodeAt(0)};`)
 }
 
+/**
+ * Parsers turn a literal `\r` into `\n`, and one in an attribute into a space, as with `\t\n`;
+ * xmldom does the same to U+0085, U+2028 and U+2029.
+ */
 const LINE_ENDS = `\\r${String.fromCharCode(0x85, 0x2028, 0x2029)}`
 const TEXT_SPECIAL = new RegExp(`[&<${LINE_ENDS}]|(?<=\\]\\])>`, "g")
 const DOUBLE_QUOTED_SPECIAL = new RegExp(`[&<"\\t\\n${LINE_ENDS}]`, "g")
