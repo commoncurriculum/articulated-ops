@@ -231,10 +231,10 @@ export class XmlReader {
     // The lookbehind starts a run only at its first character, so a long run isn't retried at each.
     const tail = /(?<![ \t\r\n])[ \t\r\n]*$/.exec(last)![0]
     this.trimEnd(nodes, 0, /^[ \t\r\n]*\n[ \t\r\n]*/, (written) =>
-      first.startsWith(written) ? written : written.endsWith(lead) ? lead : "",
+      lead.startsWith(written) ? written : lead,
     )
     this.trimEnd(nodes, nodes.length - 1, /(?<![ \t\r\n])[ \t\r\n]*\n[ \t\r\n]*$/, (written) =>
-      last.endsWith(written) ? written : written.startsWith(tail) ? tail : "",
+      tail.endsWith(written) ? written : tail,
     )
   }
 
@@ -276,7 +276,12 @@ export class XmlReader {
       if (markType) {
         const attrs = this.attributes(Array.from(child.attributes), markType)
         const mark = markType.create(completeAttrs(markType, attrs))
-        nodes.push(...this.inlineChildren(child, mark.addToSet(marks)))
+        const inner = mark.addToSet(marks)
+        const dropped = marks.find((outer) => !outer.isInSet(inner))
+        if (dropped) {
+          throw new Refusal(`<${child.nodeName}> can't go inside <${dropped.type.name}>`)
+        }
+        nodes.push(...this.inlineChildren(child, inner))
         continue
       }
       const nodeType = this.schema.nodes[child.nodeName]

@@ -543,6 +543,27 @@ describe("attrs", () => {
     expect(steps(text(" "), text("\nx", ["bold"]))).toEqual([])
   })
 
+  it("keeps a block's own edge line breaks when the writer indents past them", () => {
+    const { doc: one, idList: ids } = docWithIds(
+      section("Card", paragraph(text("\nfoo")), paragraph(text("foo\n")), paragraph(text("\n"))),
+    )
+    const [lead, tail, only] = idsOf(one, ids, "paragraph")
+    const nodes = reader.rewrite(
+      `<paragraph id="${lead}">\n      foo\n    </paragraph>` +
+        `<paragraph id="${tail}">\n      foo\n\n    </paragraph>` +
+        `<paragraph id="${only}">\n      \n    </paragraph>`,
+      one,
+      ids,
+    )
+    expect(edit(one, ids, { op: "rewrite", nodes }).steps).toEqual([])
+  })
+
+  it("refuses a mark written inside a mark it would replace", () => {
+    expect(
+      refused(() => reader.inline('<link href="a"><link href="b">x</link></link>', paragraph())),
+    ).toBe("<link> can't go inside <link>")
+  })
+
   it("doesn't let a comment split text", () => {
     expect(reader.blocks("<paragraph>\n<!-- c -->\n  a</paragraph>")[0]!.textContent).toBe("a")
   })

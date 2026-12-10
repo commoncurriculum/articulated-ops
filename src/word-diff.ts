@@ -8,10 +8,10 @@ interface InlineDiff {
   from: number
   to: number
   middle: PMNode[]
-  /** The units of `old` replaced, and those just before and after them. */
+  /** The units of `old` replaced. */
   replaced: PMNode[]
-  before: PMNode | undefined
-  after: PMNode | undefined
+  /** The unit of `old` just before the replaced range, or else just after it. */
+  beside: PMNode | undefined
 }
 
 /** The range of `old` to replace by whole words, and its replacement; null when nothing differs. */
@@ -31,8 +31,7 @@ export function diffInline(
     to: old.size - size(oldUnits.slice(end)),
     middle: nextUnits.slice(prefix, nextUnits.length - suffix),
     replaced: oldUnits.slice(prefix, end),
-    before: oldUnits[prefix - 1],
-    after: oldUnits[end],
+    beside: oldUnits[prefix - 1] ?? oldUnits[end],
   }
 }
 

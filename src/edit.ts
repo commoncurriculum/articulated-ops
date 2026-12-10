@@ -145,6 +145,7 @@ class Editing {
   }
 
   private setOp({ blocks }: Extract<Op, { op: "set" }>) {
+    if (blocks.length === 0) throw new Refusal("set names no blocks")
     for (const { item, located } of this.locateEach(blocks, "set twice in the same set")) {
       const { id, type, attrs } = item
       if (type === undefined && Object.keys(attrs).length === 0) {
@@ -248,7 +249,8 @@ class Editing {
 
   /**
    * Each run of new blocks takes the place of the children left out between the same two kept
-   * children, in one step, so a container that holds a set number of children can swap one.
+   * children, in one step, so a container that holds a set number of children can swap one. Changes
+   * in two different gaps are two steps, so each must leave the container valid on its own.
    */
   private rewriteChildren(
     id: string,
@@ -310,7 +312,7 @@ class Editing {
       const inherited =
         diff.replaced.length > 0
           ? commonMarks(diff.replaced)
-          : insertedMarks(diff.before ?? diff.after, block.node.resolve(start + diff.from))
+          : insertedMarks(diff.beside, block.node.resolve(start + diff.from))
       middle = middle.map((unit) => unit.mark(inherited))
     }
     this.replace(
