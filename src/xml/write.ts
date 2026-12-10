@@ -1,14 +1,9 @@
 import type { IdList } from "articulated"
-import { isEqual } from "lodash-es"
-import type { Attrs, Mark, Node as PMNode } from "prosemirror-model"
+import type { Mark, Node as PMNode } from "prosemirror-model"
 
 import { formatElementId } from "../ids"
+import { attributesXml } from "./attributes"
 import { escapeXml, escapeXmlAttribute } from "./escape"
-
-export type AttributeSpecs = { readonly [name: string]: { default?: unknown } }
-
-/** The XML's `id` is the block's ElementId, so a node attr named `id` can't be shown or written. */
-export const HIDDEN_ATTRIBUTES: ReadonlySet<string> = new Set(["id"])
 
 /**
  * The doc as XML: one element per node, named by its type, with its marks as elements around
@@ -20,15 +15,6 @@ export function toXml(doc: PMNode, idList: IdList): string {
   const blocks: string[] = []
   doc.forEach((node, offset) => blocks.push(blockXml(node, offset, idList, "  ")))
   return `<${doc.type.name}>\n${blocks.join("\n")}\n</${doc.type.name}>`
-}
-
-/** What an attribute left out of the XML means: its default. A null that isn't is written. */
-export function visibleDefaults(specs: AttributeSpecs = {}): Record<string, unknown> {
-  return Object.fromEntries(
-    Object.keys(specs)
-      .filter((name) => !HIDDEN_ATTRIBUTES.has(name) && "default" in specs[name])
-      .map((name) => [name, specs[name].default]),
-  )
 }
 
 function blockXml(node: PMNode, pos: number, idList: IdList, indent: string): string {
@@ -58,29 +44,4 @@ function inlineXml(block: PMNode): string {
 function markXml(mark: Mark, inner: string): string {
   const name = mark.type.name
   return `<${name}${attributesXml(mark.attrs, mark.type.spec.attrs)}>${inner}</${name}>`
-}
-
-function attributesXml(attrs: Attrs, specs: AttributeSpecs = {}): string {
-  const defaults = visibleDefaults(specs)
-  return Object.keys(attrs)
-    .sort()
-    .filter(
-      (name) =>
-        !HIDDEN_ATTRIBUTES.has(name) && !(name in defaults && isEqual(defaults[name], attrs[name])),
-    )
-    .flatMap((name) => attributePaths(name, attrs[name]))
-    .map(([path, text]) => ` ${path}="${escapeXmlAttribute(text)}"`)
-    .join("")
-}
-
-function attributePaths(path: string, value: unknown): [string, string][] {
-  if (Array.isArray(value)) {
-    return value.flatMap((item, index) => attributePaths(`${path}.${index}`, item))
-  }
-  if (value !== null && typeof value === "object") {
-    return Object.keys(value)
-      .sort()
-      .flatMap((key) => attributePaths(`${path}.${key}`, (value as Record<string, unknown>)[key]))
-  }
-  return [[path, typeof value === "string" ? value : String(value)]]
 }

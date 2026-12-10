@@ -11,7 +11,7 @@ import {
   schema,
   section,
   text,
-} from "./schema"
+} from "./support"
 
 const { doc, idList } = docWithIds(
   section(
@@ -135,16 +135,21 @@ describe("mark", () => {
 
 describe("set", () => {
   it("sets attrs", () => {
-    const tr = applied(doc, idList, { op: "set", ids: [warmUp], attrs: { color: "red" } })
+    const tr = applied(doc, idList, {
+      op: "set",
+      blocks: [
+        { id: warmUp, attrs: { color: "red" } },
+        { id: practice, attrs: { color: "blue" } },
+      ],
+    })
     expect(tr.doc.child(0).attrs.color).toBe("red")
+    expect(tr.doc.child(1).attrs.color).toBe("blue")
   })
 
   it("retypes a block, keeping the attrs its new type has", () => {
     const tr = applied(doc, idList, {
       op: "set",
-      ids: [share],
-      type: schema.nodes.heading,
-      attrs: { level: 3 },
+      blocks: [{ id: share, type: schema.nodes.heading, attrs: { level: 3 } }],
     })
     expect(tr.doc.child(0).child(2).toJSON()).toEqual({
       type: "heading",
@@ -154,11 +159,14 @@ describe("set", () => {
   })
 
   it("refuses a set with nothing to set, and a type the block can't become", () => {
-    expect(refusal(doc, idList, { op: "set", ids: [share], attrs: {} })).toBe(
+    expect(refusal(doc, idList, { op: "set", blocks: [{ id: share, attrs: {} }] })).toBe(
       "set takes a type, attributes, or both",
     )
     expect(
-      refusal(doc, idList, { op: "set", ids: [share], type: schema.nodes.divider, attrs: {} }),
+      refusal(doc, idList, {
+        op: "set",
+        blocks: [{ id: share, type: schema.nodes.divider, attrs: {} }],
+      }),
     ).toContain("can't become a <divider>")
   })
 })
@@ -252,7 +260,10 @@ describe("rewrite", () => {
   })
 
   it("sets attrs that changed, and puts back defaults for attrs left out", () => {
-    const colored = applied(doc, idList, { op: "set", ids: [warmUp], attrs: { color: "red" } }).doc
+    const colored = applied(doc, idList, {
+      op: "set",
+      blocks: [{ id: warmUp, attrs: { color: "red" } }],
+    }).doc
     const nodes = reader.rewrite(
       `<section id="${warmUp}" owner.id="o1"><keep id="${warmUpTitle}"/></section>`,
     )
@@ -279,7 +290,12 @@ describe("rewrite", () => {
       ),
     ).toContain("is inside another node in the same rewrite")
     expect(refusal(doc, idList, { op: "rewrite", nodes: [] })).toBe("rewrite holds no nodes")
-    expect(rewrite(`<keep id="${share}"/>`)).toBe("<keep> goes inside a node being rewritten")
+    expect(
+      refusal(doc, idList, {
+        op: "rewrite",
+        nodes: [{ kind: "leaf", id: share, type: schema.nodes.paragraph, attrs: {} }],
+      }),
+    ).toBe(`${share} is a text node, not a leaf node`)
   })
 })
 

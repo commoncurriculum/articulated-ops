@@ -1,11 +1,17 @@
 import type { Attrs, Mark, MarkType, Node as PMNode, NodeType, Schema } from "prosemirror-model"
 import * as z from "zod"
 
-import type { Find, Rewrite } from "../edit"
+import type { Find, Keep, Rewrite } from "../edit"
 import { Refusal } from "../refusal"
 import { OBJECT_CHARACTER } from "../text"
+import {
+  type AttributeSpecs,
+  HIDDEN_ATTRIBUTES,
+  visibleDefaults,
+  type Written,
+  writtenAttributes,
+} from "./attributes"
 import { unescapeXml } from "./escape"
-import { HIDDEN_ATTRIBUTES, visibleDefaults, type AttributeSpecs } from "./write"
 
 /** A DOMParser, or on a server xmldom's, which throws on XML that isn't well-formed. */
 export type XmlParser = Pick<globalThis.DOMParser, "parseFromString">
@@ -37,14 +43,6 @@ const ELEMENT_NODE = 1
 const TEXT_NODE = 3
 const CDATA_SECTION_NODE = 4
 
-/** An array index as JavaScript writes one: `0` or `12`, never `01`. */
-const INDEX = /^(0|[1-9]\d*)$/
-
-/** A name the XML can't write would break every later read. */
-const XML_NAME_PATH = /^[A-Za-z_][\w-]*(\.[\w-]+)*$/
-
-type Written = string | Written[] | { [key: string]: Written }
-
 /** Reads XML written by `toXml`, or by an AI copying it, into nodes, rewrites and attrs. */
 export class XmlReader {
   private readonly schema: Schema
@@ -64,7 +62,7 @@ export class XmlReader {
    * one space. With `trim`, spaces at the ends are dropped; without it (replacing found words)
    * they are part of the new text.
    */
-  inline(source: string, trim: boolean): PMNode[] {
+  inline(source: string, { trim }: { trim: boolean }): PMNode[] {
     return this.inlineFrom(this.parse(source), trim)
   }
 
@@ -73,12 +71,18 @@ export class XmlReader {
     return this.blocksFrom(this.parse(source))
   }
 
-  /** Nodes written with their ids, for the rewrite op. */
+  /**
+   * Nodes written with their ids, for the rewrite op. An attr the XML leaves out is its default,
+   * as `toXml` leaves out attrs at their default.
+   */
   rewrite(source: string): Rewrite[] {
     return childElements(
       this.parse(source),
       "outside a node; rewrite holds nodes written with their ids",
     ).map((element) => {
+      if (element.nodeName === "keep") {
+        throw new Refusal("<keep> goes inside a node being rewritten, in place of a child")
+      }
       if (!element.hasAttribute("id")) {
         throw new Refusal(
           `rewrite holds nodes written with their ids, but <${element.nodeName}> has none`,
@@ -101,7 +105,7 @@ export class XmlReader {
     const owner = type.name
     const fields = this.attrSchemas[type.name]?.shape ?? {}
     const attrs: Record<string, unknown> = {}
-    for (const [name, written] of nested(attributes, owner)) {
+    for (const [name, written] of writtenAttributes(attributes, owner)) {
       if (!Object.hasOwn(specs, name) || HIDDEN_ATTRIBUTES.has(name)) {
         throw new Refusal(`<${owner}> has no attribute "${name}"`)
       }
@@ -136,25 +140,29 @@ export class XmlReader {
 
   private rewriteFrom(element: Element): Rewrite {
     const id = element.getAttribute("id")!
-    if (element.nodeName === "keep") return { id, keep: true }
     const type = this.blockType(element.nodeName)
     if (!type) throw new Refusal(`<${element.nodeName}> is not a block`)
     const written = Array.from(element.attributes).filter(({ name }) => name !== "id")
     const attrs = { ...visibleDefaults(type.spec.attrs), ...this.attributes(written, type) }
     if (type.isLeaf) {
       refuseLeafContent(element)
-      return { id, type, attrs }
+      return { kind: "leaf", id, type, attrs }
     }
-    if (type.inlineContent) return { id, type, attrs, inline: this.inlineFrom(element, true) }
+    if (type.inlineContent) {
+      return { kind: "text", id, type, attrs, inline: this.inlineFrom(element, true) }
+    }
     const children = childElements(
       element,
       `inside ${id} but outside a block; wrap it in a block`,
-    ).map((child): PMNode | Rewrite => {
-      if (child.hasAttribute("id")) return this.rewriteFrom(child)
-      if (child.nodeName === "keep") throw new Refusal("<keep> takes the id of the node it keeps")
-      return this.blockFrom(child)
+    ).map((child): PMNode | Rewrite | Keep => {
+      if (child.nodeName === "keep") {
+        const kept = child.getAttribute("id")
+        if (!kept) throw new Refusal("<keep> takes the id of the node it keeps")
+        return { kind: "keep", id: kept }
+      }
+      return child.hasAttribute("id") ? this.rewriteFrom(child) : this.blockFrom(child)
     })
-    return { id, type, attrs, children }
+    return { kind: "container", id, type, attrs, children }
   }
 
   private inlineFrom(parent: Element, trim: boolean): PMNode[] {
@@ -288,51 +296,6 @@ function refuseLeafContent(element: Element): void {
   }
 }
 
-/** Containers have no prototype, and keys are checked with hasOwn, so no path reaches Object.prototype. */
-function nested(
-  attributes: Iterable<{ name: string; value: string }>,
-  owner: string,
-): Map<string, Written> {
-  const root: { [key: string]: Written } = Object.create(null)
-  for (const { name, value } of Array.from(attributes)) {
-    if (!XML_NAME_PATH.test(name)) {
-      throw new Refusal(
-        `<${owner}> can't have an attribute named "${name}"; use letters, digits, _ and -, joined by dots`,
-      )
-    }
-    const keys = name.split(".")
-    let container: Written = root
-    keys.forEach((key, index) => {
-      if (typeof container === "string" || (Array.isArray(container) && !INDEX.test(key))) {
-        throw new Refusal(`<${owner}> ${name} doesn't fit the other attributes`)
-      }
-      const slots = container as Record<string, Written>
-      if (index === keys.length - 1) {
-        if (Object.hasOwn(slots, key)) {
-          throw new Refusal(`<${owner}> ${name} is written twice`)
-        }
-        slots[key] = value
-      } else {
-        if (!Object.hasOwn(slots, key)) {
-          slots[key] = INDEX.test(keys[index + 1]) ? [] : Object.create(null)
-        }
-        container = slots[key]
-      }
-    })
-  }
-  for (const [name, written] of Object.entries(root)) refuseGaps(written, owner, name)
-  return new Map(Object.entries(root))
-}
-
-/** `items.1` without `items.0` would leave a hole in the array. */
-function refuseGaps(written: Written, owner: string, path: string): void {
-  if (typeof written === "string") return
-  if (Array.isArray(written) && Object.keys(written).some((key, index) => key !== String(index))) {
-    throw new Refusal(`<${owner}> ${path} skips an index; number its items from 0`)
-  }
-  for (const [key, value] of Object.entries(written)) refuseGaps(value, owner, `${path}.${key}`)
-}
-
 function castToField(field: z.ZodType, written: Written, owner: string, name: string): unknown {
   const parsed = field.safeParse(rawFieldValue(field, written))
   if (!parsed.success) {
@@ -349,11 +312,18 @@ function castToField(field: z.ZodType, written: Written, owner: string, name: st
 
 /** The type a field holds once its optional, default and similar wrappers are taken off. */
 function baseType(field: z.ZodType): z.ZodType {
-  let current = field
-  while ((current as unknown as { _def?: { innerType?: z.ZodType } })._def?.innerType) {
-    current = (current as unknown as { _def: { innerType: z.ZodType } })._def.innerType
+  if (
+    field instanceof z.ZodOptional ||
+    field instanceof z.ZodNullable ||
+    field instanceof z.ZodDefault ||
+    field instanceof z.ZodPrefault ||
+    field instanceof z.ZodCatch ||
+    field instanceof z.ZodReadonly ||
+    field instanceof z.ZodNonOptional
+  ) {
+    return baseType(field.unwrap() as z.ZodType)
   }
-  return current
+  return field
 }
 
 /** The written text as the value the field parses; zod reports anything that doesn't fit. */

@@ -4,7 +4,7 @@ import { type Node as PMNode, Schema } from "prosemirror-model"
 import { Transform } from "prosemirror-transform"
 import * as z from "zod"
 
-import { edit, type Op } from "../src"
+import { edit, type Op, Refusal } from "../src"
 import { toXml, XmlReader, type XmlParser } from "../src/xml"
 
 /** Sections that must open with a title, like a card, and notes that hold only paragraphs. */
@@ -70,13 +70,20 @@ export function idsOf(doc: PMNode, idList: IdList, tag: string): string[] {
 }
 
 export function applied(doc: PMNode, idList: IdList, op: Op): Transform {
-  const result = edit(doc, idList, op)
-  if ("refused" in result) throw new Error(`refused: ${result.refused}`)
-  return result.tr
+  return edit(doc, idList, op)
+}
+
+/** The message of the Refusal `run` throws. */
+export function refused(run: () => unknown): string {
+  try {
+    run()
+  } catch (error) {
+    if (error instanceof Refusal) return error.message
+    throw error
+  }
+  throw new Error("expected a refusal")
 }
 
 export function refusal(doc: PMNode, idList: IdList, op: Op): string {
-  const result = edit(doc, idList, op)
-  if (!("refused" in result)) throw new Error("expected a refusal")
-  return result.refused
+  return refused(() => edit(doc, idList, op))
 }

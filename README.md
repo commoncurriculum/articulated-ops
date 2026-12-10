@@ -3,15 +3,22 @@
 Edit a [ProseMirror](https://prosemirror.net) document by block id, where ids come from an
 [articulated](https://github.com/mweidner037/articulated) `IdList`. An op names blocks by the id
 of the position where they open, so an id read earlier still means the same block after other
-edits. Each op becomes the ProseMirror steps that make it, or a refusal that says how to fix it.
+edits. Each op becomes the ProseMirror steps that make it, or throws a `Refusal` whose message
+says how to fix it.
 
 ```ts
-import { edit } from "articulated-ops"
+import { edit, Refusal } from "articulated-ops"
 
-const result = edit(doc, idList, { op: "delete", ids: ["d8f2a1b0c3.0:41"] })
-if ("refused" in result) return result.refused
-result.tr.steps
+try {
+  edit(doc, idList, { op: "delete", ids: ["d8f2a1b0c3.0:41"] }).steps
+} catch (error) {
+  if (error instanceof Refusal) return error.message
+  throw error
+}
 ```
+
+The package ships TypeScript source, so the app's bundler compiles it. ProseMirror, articulated
+and zod are peer dependencies: the app's own copies are used, so nodes and steps stay one type.
 
 Ops: `replace`, `mark`, `set`, `insert`, `delete`, `split`, `join`, `rewrite`. Their shapes are
 the `Op` type in `src/edit.ts`.

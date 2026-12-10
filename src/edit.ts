@@ -11,7 +11,7 @@ import {
 } from "prosemirror-model"
 import { ReplaceStep, Transform } from "prosemirror-transform"
 
-import { formatElementId, parseElementId } from "./ids"
+import { parseElementId } from "./ids"
 import { Refusal } from "./refusal"
 import { OBJECT_CHARACTER } from "./text"
 import { changedWords, sameText, sameTextAndMarks, size, units } from "./word-diff"
@@ -22,20 +22,21 @@ import { changedWords, sameText, sameTextAndMarks, size, units } from "./word-di
  */
 export type Find = string | readonly string[]
 
-/** A node to rewrite in place, by its id, or a child to keep as it is. */
+/** A node to rewrite in place, by its id. An attr left out of `attrs` keeps its value. */
 export type Rewrite =
-  | { id: string; keep: true }
+  | { kind: "text"; id: string; type: NodeType; attrs: Attrs; inline: readonly PMNode[] }
   | {
+      kind: "container"
       id: string
-      keep?: false
       type: NodeType
-      /** The attrs to end with; an attr left out keeps its value. */
       attrs: Attrs
-      /** A text block's new content. */
-      inline?: readonly PMNode[]
-      /** A container's children: new blocks, and rewrites of its current children in order. */
-      children?: readonly (PMNode | Rewrite)[]
+      /** New blocks, and its current children, rewritten or kept, in their order. */
+      children: readonly (PMNode | Rewrite | Keep)[]
     }
+  | { kind: "leaf"; id: string; type: NodeType; attrs: Attrs }
+
+/** A child of a container being rewritten, left as it is. */
+export type Keep = { kind: "keep"; id: string }
 
 export type Op =
   /**
@@ -46,8 +47,8 @@ export type Op =
   | { op: "replace"; in: string; find?: Find; nth?: number; content: readonly PMNode[] }
   /** Adds `mark` to the found text, or removes marks of its type. */
   | { op: "mark"; in: string; find: Find; nth?: number; action: "add" | "remove"; mark: Mark }
-  /** Sets attrs, and with `type` retypes the blocks, keeping the attrs the new type has. */
-  | { op: "set"; ids: readonly string[]; type?: NodeType; attrs: Attrs }
+  /** Sets each block's attrs, and with `type` retypes it, keeping the attrs the new type has. */
+  | { op: "set"; blocks: readonly { id: string; type?: NodeType; attrs: Attrs }[] }
   | {
       op: "insert"
       at: "before" | "after" | "start" | "end"
@@ -61,21 +62,32 @@ export type Op =
   /** Each node keeps its id; only the text and attrs that differ change. Nodes can't move. */
   | { op: "rewrite"; nodes: readonly Rewrite[] }
 
-/** One op on `doc`, whose ids are `idList`, as the steps that make it. */
-export function edit(doc: PMNode, idList: IdList, op: Op): { tr: Transform } | { refused: string } {
+/** One op on `doc`, whose ids are `idList`, as the steps that make it; throws a Refusal. */
+export function edit(doc: PMNode, idList: IdList, op: Op): Transform {
   const editing = new Editing(doc, idList)
-  try {
-    editing.run(op)
-  } catch (error) {
-    if (error instanceof Refusal) return { refused: error.message }
-    throw error
-  }
-  return { tr: editing.tr }
+  editing.run(op)
+  return editing.tr
 }
 
-interface Located {
+export interface Located {
   node: PMNode
   pos: number
+}
+
+/** The block `id` names, or a Refusal saying why it names none. */
+export function locateBlock(doc: PMNode, idList: IdList, id: string): Located {
+  const elementId = parseElementId(id)
+  if (!idList.has(elementId)) {
+    throw new Refusal(
+      `${id} is not in the document; it may have been deleted, so read the document again`,
+    )
+  }
+  const pos = idList.indexOf(elementId)
+  const node = doc.nodeAt(pos)
+  if (!node || node.isInline) {
+    throw new Refusal(`${id} is not a block id; copy ids from the id attributes in the document`)
+  }
+  return { node, pos }
 }
 
 interface Hit {
@@ -145,11 +157,11 @@ class Editing {
     )
   }
 
-  private setOp({ ids, type, attrs }: Extract<Op, { op: "set" }>) {
-    if (type === undefined && Object.keys(attrs).length === 0) {
-      throw new Refusal("set takes a type, attributes, or both")
-    }
-    for (const id of ids) {
+  private setOp({ blocks }: Extract<Op, { op: "set" }>) {
+    for (const { id, type, attrs } of blocks) {
+      if (type === undefined && Object.keys(attrs).length === 0) {
+        throw new Refusal("set takes a type, attributes, or both")
+      }
       const located = this.locate(id)
       if (type === undefined || type === located.node.type) {
         for (const [name, value] of Object.entries(attrs)) this.setAttribute(located, name, value)
@@ -207,10 +219,7 @@ class Editing {
 
   private rewriteOp({ nodes }: Extract<Op, { op: "rewrite" }>) {
     if (nodes.length === 0) throw new Refusal("rewrite holds no nodes")
-    const targets = nodes.map((rewrite) => {
-      if (rewrite.keep) throw new Refusal(`<keep> goes inside a node being rewritten`)
-      return { rewrite, located: this.locate(rewrite.id) }
-    })
+    const targets = nodes.map((rewrite) => ({ rewrite, located: this.locate(rewrite.id) }))
     for (const a of targets) {
       if (targets.some((b) => b !== a && contains(b.located, a.located))) {
         throw new Refusal(`${a.rewrite.id} is inside another node in the same rewrite`)
@@ -219,21 +228,24 @@ class Editing {
     for (const { rewrite, located } of targets) this.rewriteNode(rewrite, located)
   }
 
-  private rewriteNode(rewrite: Extract<Rewrite, { keep?: false }>, located: Located): void {
+  private rewriteNode(rewrite: Rewrite, located: Located): void {
     const { node } = located
     if (rewrite.type !== node.type) {
       throw new Refusal(
         `${rewrite.id} is a <${node.type.name}>, not a <${rewrite.type.name}>; change a type with set`,
       )
     }
+    if (rewrite.kind !== kindOf(node)) {
+      throw new Refusal(`${rewrite.id} is a ${kindOf(node)} node, not a ${rewrite.kind} node`)
+    }
     for (const [name, value] of Object.entries(rewrite.attrs)) {
       if (!isEqual(node.attrs[name], value)) this.setAttribute(located, name, value)
     }
-    if (node.isLeaf) return
-    if (node.isTextblock) {
-      return this.replaceInline(located, 0, node.content.size, rewrite.inline ?? [], false)
+    if (rewrite.kind === "text") {
+      this.replaceInline(located, 0, node.content.size, rewrite.inline, false)
+    } else if (rewrite.kind === "container") {
+      this.rewriteChildren(rewrite.id, rewrite.children, located)
     }
-    this.rewriteChildren(rewrite.id, rewrite.children ?? [], located)
   }
 
   /**
@@ -242,7 +254,7 @@ class Editing {
    */
   private rewriteChildren(
     id: string,
-    written: readonly (PMNode | Rewrite)[],
+    written: readonly (PMNode | Rewrite | Keep)[],
     { node, pos }: Located,
   ): void {
     const children: Located[] = []
@@ -258,7 +270,7 @@ class Editing {
     }
 
     for (const child of written) {
-      if (!("id" in child)) {
+      if (!("kind" in child)) {
         pending.push(child)
         continue
       }
@@ -272,7 +284,7 @@ class Editing {
       }
       flush()
       kept.add(children[index])
-      if (!child.keep) this.rewriteNode(child, children[index])
+      if (child.kind !== "keep") this.rewriteNode(child, children[index])
       cursor = existing.pos + existing.node.nodeSize
     }
     flush()
@@ -344,9 +356,7 @@ class Editing {
 
     if (hits.length === 0) {
       const shown = scope.node.isTextblock ? `; its text is "${plainText(scope.node)}"` : ""
-      throw new Refusal(
-        `"${searched}" is not in ${formatElementId(this.idList.at(scope.pos))}${shown}`,
-      )
+      throw new Refusal(`"${searched}" is not in ${within}${shown}`)
     }
     if (nth !== undefined) {
       const hit = hits[nth - 1]
@@ -382,18 +392,7 @@ class Editing {
   }
 
   private locate(id: string): Located {
-    const elementId = parseElementId(id)
-    if (!this.idList.has(elementId)) {
-      throw new Refusal(
-        `${id} is not in the document; it may have been deleted, so read the document again`,
-      )
-    }
-    const pos = this.idList.indexOf(elementId)
-    const node = this.doc.nodeAt(pos)
-    if (!node || node.isInline || this.doc.resolve(pos).nodeAfter !== node) {
-      throw new Refusal(`${id} is not a block id; copy ids from the id attributes in the document`)
-    }
-    return { node, pos }
+    return locateBlock(this.doc, this.idList, id)
   }
 
   private placement(at: Extract<Op, { op: "insert" }>["at"], id: string, nodes: Fragment): number {
@@ -412,6 +411,7 @@ class Editing {
     return pos + 1 + offset
   }
 
+  /** One AttrStep per attr, so a concurrent edit to another attr of the node still applies. */
   private setAttribute({ pos }: Located, name: string, value: unknown): void {
     this.tr.setNodeAttribute(this.tr.mapping.map(pos, 1), name, value)
   }
@@ -452,6 +452,11 @@ function plainText(block: PMNode): string {
     text += child.isText ? child.text! : OBJECT_CHARACTER
   })
   return text
+}
+
+function kindOf(node: PMNode): Rewrite["kind"] {
+  if (node.isTextblock) return "text"
+  return node.isLeaf ? "leaf" : "container"
 }
 
 function contains(outer: Located, inner: Located): boolean {

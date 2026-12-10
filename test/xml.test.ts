@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest"
 
 import { findFromXml, textFromXml, toXml } from "../src/xml"
-import { docWithIds, paragraph, reader, schema, section, text } from "./schema"
+import { attributesXml, writtenAttributes } from "../src/xml/attributes"
+import { docWithIds, paragraph, parser, reader, refused, schema, section, text } from "./support"
 
 const mention = schema.nodes.mention.create({ name: "Ada" })
 const { doc, idList } = docWithIds(
@@ -73,33 +74,29 @@ describe("XmlReader", () => {
   })
 
   it("refuses attrs that don't fit", () => {
-    const refused = (attrs: [string, string][], type = schema.nodes.section) => {
-      try {
+    const refusedAttrs = (attrs: [string, string][], type = schema.nodes.section) =>
+      refused(() =>
         reader.attributes(
           attrs.map(([name, value]) => ({ name, value })),
           type,
-        )
-      } catch (error) {
-        return (error as Error).message
-      }
-      throw new Error("expected a refusal")
-    }
-    expect(refused([["id", "x"]])).toBe('<section> has no attribute "id"')
-    expect(refused([["__proto__.polluted", "x"]])).toContain('has no attribute "__proto__"')
+        ),
+      )
+    expect(refusedAttrs([["id", "x"]])).toBe('<section> has no attribute "id"')
+    expect(refusedAttrs([["__proto__.polluted", "x"]])).toContain('has no attribute "__proto__"')
     expect(
-      refused([
+      refusedAttrs([
         ["owner.since", "soon"],
         ["owner.id", "x"],
       ]),
     ).toContain("section owner.since is invalid")
-    expect(refused([["level", "high"]], schema.nodes.heading)).toBe(
+    expect(refusedAttrs([["level", "high"]], schema.nodes.heading)).toBe(
       'heading level is a number, not "high"',
     )
-    expect(refused([["tags.1", "a"]], schema.nodes.paragraph)).toBe(
+    expect(refusedAttrs([["tags.1", "a"]], schema.nodes.paragraph)).toBe(
       "<paragraph> tags skips an index; number its items from 0",
     )
     expect(
-      refused(
+      refusedAttrs(
         [
           ["tags.0", "a"],
           ["tags.x", "b"],
@@ -108,16 +105,27 @@ describe("XmlReader", () => {
       ),
     ).toContain("doesn't fit the other attributes")
     expect(
-      refused([
+      refusedAttrs([
         ["color", "a"],
         ["color", "b"],
       ]),
     ).toBe("<section> color is written twice")
-    expect(refused([["my color", "a"]])).toContain(`can't have an attribute named "my color"`)
+    expect(refusedAttrs([["my color", "a"]])).toContain(`can't have an attribute named "my color"`)
+  })
+
+  it("writes attrs as dotted paths that read back to the same values", () => {
+    const attrs = { owner: { id: "a\tb  c", since: 3 }, tags: ["x", "y"], color: "red" }
+    const xml = attributesXml(attrs, { owner: {}, tags: {}, color: {} })
+    const parsed = parser.parseFromString(`<n${xml}/>`, "text/xml").documentElement!.attributes
+    expect(Object.fromEntries(writtenAttributes(Array.from(parsed), "n"))).toEqual({
+      color: "red",
+      owner: { id: "a\tb  c", since: "3" },
+      tags: ["x", "y"],
+    })
   })
 
   it("reads inline content, joining line breaks into spaces and trimming the ends only when asked", () => {
-    const inline = reader.inline(' a\n   <bold>b</bold> <mention name="Ada"/> ', false)
+    const inline = reader.inline(' a\n   <bold>b</bold> <mention name="Ada"/> ', { trim: false })
     expect(inline.map((node) => node.toJSON())).toEqual([
       { type: "text", text: " a " },
       { type: "text", text: "b", marks: [{ type: "bold" }] },
@@ -125,7 +133,7 @@ describe("XmlReader", () => {
       { type: "mention", attrs: { name: "Ada" } },
       { type: "text", text: " " },
     ])
-    expect(reader.inline(" a ", true).map((node) => node.text)).toEqual(["a"])
+    expect(reader.inline(" a ", { trim: true }).map((node) => node.text)).toEqual(["a"])
   })
 
   it("gives new nodes their new attrs", () => {
@@ -138,22 +146,15 @@ describe("XmlReader", () => {
       '<section id="base:0"><keep id="base:1"/><paragraph>New</paragraph></section>',
     )
     expect(rewrite).toMatchObject({
+      kind: "container",
       id: "base:0",
       type: schema.nodes.section,
       attrs: { color: null, owner: null },
-      children: [{ id: "base:1", keep: true }, expect.anything()],
+      children: [{ kind: "keep", id: "base:1" }, expect.anything()],
     })
   })
 
   it("refuses XML it can't read into the doc", () => {
-    const refused = (read: () => unknown) => {
-      try {
-        read()
-      } catch (error) {
-        return (error as Error).message
-      }
-      throw new Error("expected a refusal")
-    }
     expect(refused(() => reader.blocks("<paragraph>"))).toContain("content is not valid XML")
     expect(refused(() => reader.blocks("loose text"))).toContain("is outside a block")
     expect(refused(() => reader.blocks('<paragraph id="base:3">Hi</paragraph>'))).toContain(
@@ -163,10 +164,12 @@ describe("XmlReader", () => {
     expect(refused(() => reader.blocks("<divider><paragraph/></divider>"))).toBe(
       "<divider> holds no content; write it as <divider .../>",
     )
-    expect(refused(() => reader.inline("<paragraph>x</paragraph>", true))).toBe(
+    expect(refused(() => reader.inline("<paragraph>x</paragraph>", { trim: true }))).toBe(
       "<paragraph> is not a mark or an inline node",
     )
-    expect(refused(() => reader.inline("&lt;bold&gt;x", true))).toContain("escaped <bold> tag")
+    expect(refused(() => reader.inline("&lt;bold&gt;x", { trim: true }))).toContain(
+      "escaped <bold> tag",
+    )
     expect(refused(() => reader.blocks("<note><divider/></note>"))).toContain(
       "<note> cannot hold that content",
     )
@@ -175,6 +178,9 @@ describe("XmlReader", () => {
     )
     expect(refused(() => reader.rewrite('<section id="base:0"><keep/></section>'))).toBe(
       "<keep> takes the id of the node it keeps",
+    )
+    expect(refused(() => reader.rewrite('<keep id="base:1"/>'))).toBe(
+      "<keep> goes inside a node being rewritten, in place of a child",
     )
   })
 })

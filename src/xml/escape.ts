@@ -14,12 +14,9 @@ export function escapeXml(value: string): string {
     .replace(/"/g, "&quot;")
 }
 
-/**
- * Tabs, line breaks, and every space after the first in a run become character references:
- * XML parsers normalize literal tabs and line breaks in attributes to spaces.
- */
+/** XML parsers turn a literal tab or line break in an attribute into a space. */
 export function escapeXmlAttribute(value: string): string {
-  return escapeXml(value).replace(/[\t\n\r]|(?<= ) /g, (char) => `&#${char.charCodeAt(0)};`)
+  return escapeXml(value).replace(/[\t\n\r]/g, (char) => `&#${char.charCodeAt(0)};`)
 }
 
 export function unescapeXml(value: string): string {
