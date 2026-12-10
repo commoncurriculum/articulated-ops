@@ -75,7 +75,7 @@ export function readAttributes(
     const spec = specs[name]!
     const sample = current && Object.hasOwn(current, name) ? current[name] : spec.default
     const readings = [...parsedJson(value), value]
-    const field = fields[name]
+    const field = Object.hasOwn(fields, name) ? fields[name] : undefined
     if (field) attrs[name] = checked(field, readings, type.name, name, value)
     else if (spec.validate !== undefined) {
       attrs[name] = validated(spec.validate, readings, type.name, name, value)

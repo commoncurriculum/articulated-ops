@@ -126,7 +126,10 @@ export class XmlReader {
     type: NodeType | MarkType,
     current?: Attrs,
   ): Attrs {
-    return readAttributes(attributes, type, this.attrSchemas[type.name]?.shape ?? {}, current)
+    const schema = Object.hasOwn(this.attrSchemas, type.name)
+      ? this.attrSchemas[type.name]
+      : undefined
+    return readAttributes(attributes, type, schema?.shape ?? {}, current)
   }
 
   /** A type a block can have: not inline, and not the doc. */

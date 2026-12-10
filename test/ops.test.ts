@@ -468,6 +468,35 @@ describe("split", () => {
     const tr = edit(two, ids, { op: "split", before: second!, into: boxed.nodes.tail.create() })
     expect(tr.doc.toString()).toBe('doc(box(paragraph("a")), tail(paragraph("b")))')
   })
+
+  it("splits into a block whose content can't start the way the parent's does", () => {
+    const titled = new Schema({
+      nodes: {
+        doc: { content: "section+ appendix?" },
+        section: { content: "title paragraph*" },
+        appendix: { content: "paragraph+" },
+        title: { content: "text*" },
+        paragraph: { content: "text*" },
+        text: {},
+      },
+    })
+    const { title, paragraph: para, section: sec } = titled.nodes
+    const one = titled.nodes.doc.create(
+      null,
+      sec.create(null, [
+        title.create(null, titled.text("T")),
+        para.create(null, titled.text("a")),
+        para.create(null, titled.text("b")),
+      ]),
+    )
+    const ids = IdList.new().insertAfter(null, { bunchId: "t", counter: 0 }, one.content.size)
+    const [, , , b] = blockIds(one, ids)
+    const into = titled.nodes.appendix.create()
+    const tr = edit(one, ids, { op: "split", before: b!, into })
+    expect(tr.doc.toString()).toBe(
+      'doc(section(title("T"), paragraph("a")), appendix(paragraph("b")))',
+    )
+  })
 })
 
 describe("join", () => {

@@ -415,6 +415,19 @@ describe("attrs", () => {
     expect(refused(() => reader.find("<link>hi</link>"))).toBe('<link> needs the attribute "href"')
   })
 
+  it("reads an attr named like an Object method, such as constructor", () => {
+    const named = new Schema({
+      nodes: {
+        doc: { content: "paragraph+" },
+        paragraph: { content: "text*", attrs: { constructor: { default: "" } } },
+        text: {},
+      },
+    })
+    const namedReader = new XmlReader({ schema: named, parser })
+    const [block] = namedReader.blocks('<paragraph constructor="x">a</paragraph>')
+    expect(block!.attrs).toEqual({ constructor: "x" })
+  })
+
   it("takes a needed attr from newBlockAttrs", () => {
     expect(reader.blocks("<stamp/>")[0]!.attrs).toEqual({ serial: "fresh" })
   })

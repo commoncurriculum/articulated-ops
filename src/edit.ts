@@ -10,7 +10,7 @@ import {
   type ResolvedPos,
   Slice,
 } from "prosemirror-model"
-import { ReplaceStep, Transform } from "prosemirror-transform"
+import { ReplaceAroundStep, ReplaceStep, Transform } from "prosemirror-transform"
 
 import { attrSpecs, refuseUnknownAttrs } from "./attrs"
 import { locateBlock, type Located } from "./ids"
@@ -195,8 +195,17 @@ class Editing {
         `<${into.type.name}> holds no blocks, so it can't take the blocks from ${before} on`,
       )
     }
-    const slice = new Slice(Fragment.from([parent.copy(), into]), 1, 1)
-    this.step(pos, pos, slice, `split the <${parent.type.name}> into a <${into.type.name}> there`)
+    // Wraps the blocks from `before` on rather than joining them into `into`, as ProseMirror only
+    // joins types whose content can start the same way.
+    const end = this.doc.resolve(pos).end()
+    const slice = new Slice(Fragment.from([parent.copy(), into]), 1, 0)
+    const step = new ReplaceAroundStep(pos, end + 1, pos, end, slice, 2 + into.content.size, true)
+    const result = this.tr.maybeStep(step)
+    if (result.failed) {
+      throw new Refusal(
+        `can't split the <${parent.type.name}> into a <${into.type.name}> there: ${result.failed}`,
+      )
+    }
   }
 
   private joinOp({ first: firstId, second: secondId, separator }: Extract<Op, { op: "join" }>) {
