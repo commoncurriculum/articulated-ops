@@ -5,7 +5,17 @@ import * as z from "zod"
 
 import { edit } from "../src"
 import { toXml, XmlReader } from "../src/xml"
-import { docWithIds, paragraph, parser, reader, refused, schema, section, text } from "./support"
+import {
+  docWithIds,
+  idsOf,
+  paragraph,
+  parser,
+  reader,
+  refused,
+  schema,
+  section,
+  text,
+} from "./support"
 
 const mention = schema.nodes.mention.create({ name: "Ada" })
 const { doc, idList } = docWithIds(
@@ -170,7 +180,7 @@ describe("XmlReader", () => {
     })
   })
 
-  it("reads inline content, joining line breaks into spaces and trimming the ends only when asked", () => {
+  it("reads inline content, joining line breaks into spaces and dropping them at the ends when asked", () => {
     const inline = reader.inline(' a\n   <bold>b</bold> <mention name="Ada"/> ', { trim: false })
     expect(inline.map((node) => node.toJSON())).toEqual([
       { type: "text", text: " a " },
@@ -179,7 +189,44 @@ describe("XmlReader", () => {
       { type: "mention", attrs: { name: "Ada" } },
       { type: "text", text: " " },
     ])
-    expect(reader.inline(" a ", { trim: true }).map((node) => node.text)).toEqual(["a"])
+    expect(reader.inline("\n  a \n", { trim: true }).map((node) => node.text)).toEqual(["a"])
+    expect(reader.inline(" a ", { trim: true }).map((node) => node.text)).toEqual([" a "])
+    expect(
+      reader.inline("\nif (x) {\n  y()\n}", { trim: true, whitespace: "pre" }).map((n) => n.text),
+    ).toEqual(["\nif (x) {\n  y()\n}"])
+  })
+
+  it("reads a doc's own XML back as no change, spaces at the ends and pre text included", () => {
+    const pre = new Schema({
+      nodes: {
+        doc: { content: "block+" },
+        paragraph: { content: "text*", group: "block" },
+        code: { content: "text*", group: "block", code: true, whitespace: "pre" },
+        text: {},
+      },
+    })
+    const preReader = new XmlReader({ schema: pre, parser })
+    const one = pre.nodes.doc.create(null, [
+      pre.nodes.paragraph.create(null, pre.text(" hi there ")),
+      pre.nodes.code.create(null, pre.text("\nif (x) {\n  y()\n}\n")),
+    ])
+    const ids = IdList.new().insertAfter(null, { bunchId: "b", counter: 0 }, one.content.size)
+    const body = toXml(one, ids).split("\n").slice(1, -1).join("\n")
+    const tr = edit(one, ids, { op: "rewrite", nodes: preReader.rewrite(body, one, ids) })
+    expect(tr.steps).toEqual([])
+  })
+
+  it("writes an object attr whose keys a path can't hold as JSON, and reads it back", () => {
+    const owner = { "a.b": 1, "c d": [2], "0": "x" }
+    const { doc: one, idList: ids } = docWithIds(
+      schema.nodes.section.create({ id: "s", color: owner }, [schema.nodes.title.create()]),
+    )
+    const xml = toXml(one, ids)
+    expect(xml).toContain(`color="${JSON.stringify(owner).replaceAll('"', "&quot;")}"`)
+    const body = xml.split("\n").slice(1, -1).join("\n")
+    expect(edit(one, ids, { op: "rewrite", nodes: reader.rewrite(body, one, ids) }).steps).toEqual(
+      [],
+    )
   })
 
   it("gives new nodes their new attrs", () => {
@@ -265,6 +312,24 @@ describe("inline nodes with content", () => {
     expect(toXml(one, ids)).toContain(`>a ${xml} target here</paragraph>`)
     const [read] = reader.inline(`a ${xml} target here`, { trim: true }).slice(1, 2)
     expect(read.toJSON()).toEqual(one.child(0).child(1).child(1).toJSON())
+  })
+
+  it("gives text put right after one its marks", () => {
+    const bold = schema.marks.bold.create()
+    const { doc: two, idList: twoIds } = docWithIds(
+      section(
+        "Card",
+        paragraph(schema.nodes.footnote.create(null, schema.text("n"), [bold]), text(" end")),
+      ),
+    )
+    const [only] = idsOf(two, twoIds, "paragraph")
+    const tr = edit(two, twoIds, {
+      op: "replace",
+      in: only,
+      find: " end",
+      content: [text("X end")],
+    })
+    expect(tr.doc.child(0).child(1).child(1).toJSON()).toEqual(text("X", ["bold"]).toJSON())
   })
 
   it("finds text after them, and finds them as copied from the XML", () => {

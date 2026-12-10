@@ -2,6 +2,7 @@ import { isEqual } from "lodash-es"
 import type { Attrs, MarkType, NodeType } from "prosemirror-model"
 import * as z from "zod"
 
+import { refuseUnknownAttrs } from "../attrs"
 import { Refusal } from "../refusal"
 import { escapeXmlAttribute } from "./escape"
 
@@ -19,6 +20,9 @@ export const ID_ATTRIBUTE = "id"
 /** An array index as JavaScript writes one: `0` or `12`, never `01`. */
 const INDEX = /^(0|[1-9]\d*)$/
 
+/** An object key a path can hold; one that is also an INDEX would read back as an array's. */
+const KEY = /^[\w-]+$/
+
 /** A name the XML can't write would break every later read. */
 const XML_NAME_PATH = /^[A-Za-z_][\w-]*(\.[\w-]+)*$/
 
@@ -33,8 +37,8 @@ export function visibleDefaults(specs: AttributeSpecs = {}): Record<string, unkn
 
 /**
  * The attrs that differ from their default, as XML attributes. An object or array attr is one
- * XML attribute per leaf, named by its path (`standard.id`, `items.0.name`); an empty one is
- * written `[]` or `{}`.
+ * XML attribute per leaf, named by its path (`standard.id`, `items.0.name`). An empty one, or
+ * an object with a key a path can't hold, is written as JSON.
  */
 export function attributesXml(attrs: Attrs, specs: AttributeSpecs = {}): string {
   const defaults = visibleDefaults(specs)
@@ -57,6 +61,9 @@ function attributePaths(path: string, value: unknown): [string, string][] {
   if (value !== null && typeof value === "object") {
     const keys = Object.keys(value).sort()
     if (keys.length === 0) return [[path, "{}"]]
+    if (keys.some((key) => !KEY.test(key) || INDEX.test(key))) {
+      return [[path, JSON.stringify(value)]]
+    }
     return keys.flatMap((key) =>
       attributePaths(`${path}.${key}`, (value as Record<string, unknown>)[key]),
     )
@@ -79,14 +86,12 @@ export function readAttributes(
   const owner = type.name
   const attrs: Record<string, unknown> = {}
   for (const [name, written] of writtenAttributes(attributes, owner)) {
-    if (!Object.hasOwn(specs, name) || name === ID_ATTRIBUTE) {
-      throw new Refusal(`<${owner}> has no attribute "${name}"`)
-    }
+    refuseUnknownAttrs(type, [name], [ID_ATTRIBUTE])
     const field = fields[name]
     const sample = Object.hasOwn(current, name) ? current[name] : specs[name].default
     attrs[name] = field
       ? castToField(field, written, owner, name)
-      : castToSample(sample, written, owner, name)
+      : readWritten(written, sampleShape(sample), owner, name)
   }
   return attrs
 }
@@ -144,13 +149,13 @@ function refuseGaps(written: Written, owner: string, path: string): void {
  * union, a pipe), as guessed.
  */
 function castToField(field: z.ZodType, written: Written, owner: string, name: string): unknown {
-  const parsed = field.safeParse(rawFieldValue(field, written))
+  const parsed = field.safeParse(readWritten(written, fieldShape(field), owner, name))
   if (!parsed.success) {
-    const guess = field.safeParse(guessedAll(written))
+    const guess = field.safeParse(readWritten(written, GUESS, owner, name))
     if (guess.success) return guess.data
     const issue = parsed.error.issues[0]
     const message = issue?.message ?? "invalid"
-    if (typeof written === "string") {
+    if (typeof written === "string" && !issue?.path.length) {
       throw new Refusal(`${owner} ${name} can't be "${written}": ${message}`)
     }
     const path = [name, ...(issue?.path ?? [])].join(".")
@@ -175,60 +180,110 @@ function baseType(field: z.ZodType): z.ZodType {
   return field
 }
 
-/** The written text as the value the field parses; zod reports anything that doesn't fit. */
-function rawFieldValue(field: z.ZodType, written: Written): unknown {
-  const base = baseType(field)
-  if (Array.isArray(written)) {
-    return base instanceof z.ZodArray
-      ? written.map((item) => rawFieldValue(base.element as z.ZodType, item))
-      : written
-  }
-  if (typeof written === "object") {
-    if (base instanceof z.ZodObject) {
-      const shape = base.shape as Record<string, z.ZodType>
-      return Object.fromEntries(
-        Object.entries(written).map(([key, value]) => [
-          key,
-          shape[key] ? rawFieldValue(shape[key], value) : value,
-        ]),
-      )
-    }
-    if (base instanceof z.ZodRecord) {
-      const values = base.valueType as z.ZodType
-      return Object.fromEntries(
-        Object.entries(written).map(([key, value]) => [key, rawFieldValue(values, value)]),
-      )
-    }
-    return written
-  }
-  return readLeaf(written, fieldHint(base), field.safeParse(null).success)
-}
-
 /** What a leaf's text is read as; "text" keeps it as written, "unknown" guesses. */
 type Hint = "text" | "number" | "boolean" | "array" | "object" | "unknown"
 
-/** A shape this doesn't know, such as a union or a pipe, is read as text, then guessed. */
-function fieldHint(base: z.ZodType): Hint {
-  if (base instanceof z.ZodNumber) return "number"
-  if (base instanceof z.ZodBoolean) return "boolean"
-  if (base instanceof z.ZodArray) return "array"
-  if (base instanceof z.ZodObject || base instanceof z.ZodRecord) return "object"
-  return "text"
+/** How the written value at a path is read, and at each key below it. */
+interface Shape {
+  hint: Hint
+  nullable: boolean
+  /** Refuse text that doesn't read as `hint`, where no zod field will report it. */
+  strict: boolean
+  at(key: string): Shape
 }
 
-function sampleHint(sample: unknown): Hint {
-  if (sample === null || sample === undefined) return "unknown"
-  if (Array.isArray(sample)) return "array"
+const GUESS: Shape = { hint: "unknown", nullable: true, strict: false, at: () => GUESS }
+const TEXT: Shape = { hint: "text", nullable: false, strict: false, at: () => TEXT }
+
+/** A shape zod's classes don't say, such as a union or a pipe, is read as text, then guessed. */
+function fieldShape(field: z.ZodType): Shape {
+  const base = baseType(field)
+  const hint: Hint =
+    base instanceof z.ZodNumber
+      ? "number"
+      : base instanceof z.ZodBoolean
+        ? "boolean"
+        : base instanceof z.ZodArray
+          ? "array"
+          : base instanceof z.ZodObject || base instanceof z.ZodRecord
+            ? "object"
+            : "text"
+  return {
+    hint,
+    nullable: field.safeParse(null).success,
+    strict: false,
+    at(key) {
+      if (base instanceof z.ZodArray) return fieldShape(base.element as z.ZodType)
+      if (base instanceof z.ZodRecord) return fieldShape(base.valueType as z.ZodType)
+      const keys = base instanceof z.ZodObject ? (base.shape as Record<string, z.ZodType>) : {}
+      return Object.hasOwn(keys, key) ? fieldShape(keys[key]) : TEXT
+    },
+  }
+}
+
+/** Typed like the attr's current value or default; with neither, guessed. */
+function sampleShape(sample: unknown): Shape {
+  if (sample === null || sample === undefined) return GUESS
   const type = typeof sample
-  return type === "number" || type === "boolean" || type === "object" ? type : "text"
+  return {
+    hint: Array.isArray(sample)
+      ? "array"
+      : type === "number" || type === "boolean" || type === "object"
+        ? type
+        : "text",
+    nullable: true,
+    strict: true,
+    at(key) {
+      if (Array.isArray(sample)) {
+        return INDEX.test(key) ? sampleShape(sample[Number(key)] ?? sample[0]) : GUESS
+      }
+      const values = sample as Record<string, unknown>
+      return type === "object" && Object.hasOwn(values, key) ? sampleShape(values[key]) : GUESS
+    },
+  }
 }
 
-/** The one rule for an attribute's text: `null`, `[]`, `{}`, booleans and numbers. */
+function readWritten(written: Written, shape: Shape, owner: string, path: string): unknown {
+  if (typeof written === "string") return readText(written, shape, owner, path)
+  if (shape.strict && shape.hint !== "array" && shape.hint !== "object") {
+    throw new Refusal(`${owner} ${path} is one attribute, not ${path}.<key> attributes`)
+  }
+  if (Array.isArray(written)) {
+    return written.map((item, index) =>
+      readWritten(item, shape.at(String(index)), owner, `${path}.${index}`),
+    )
+  }
+  return Object.fromEntries(
+    Object.entries(written).map(([key, value]) => [
+      key,
+      readWritten(value, shape.at(key), owner, `${path}.${key}`),
+    ]),
+  )
+}
+
+function readText(written: string, shape: Shape, owner: string, path: string): unknown {
+  const value = readLeaf(written, shape.hint, shape.nullable)
+  if (!shape.strict || value === null) return value
+  if (shape.hint === "number" && typeof value !== "number") {
+    throw new Refusal(`${owner} ${path} is a number, not "${written}"`)
+  }
+  if (shape.hint === "boolean" && typeof value !== "boolean") {
+    throw new Refusal(`${owner} ${path} is true or false, not "${written}"`)
+  }
+  if ((shape.hint === "array" || shape.hint === "object") && typeof value === "string") {
+    throw new Refusal(`${owner} ${path} is written as ${path}.<key> attributes`)
+  }
+  return value
+}
+
+/** The one rule for an attribute's text: `null`, JSON arrays and objects, booleans and numbers. */
 function readLeaf(written: string, hint: Hint, nullable: boolean): unknown {
   const guess = hint === "unknown"
   if (written === "null" && nullable) return null
-  if (written === "[]" && (guess || hint === "array")) return []
-  if (written === "{}" && (guess || hint === "object")) return {}
+  if ((guess || hint === "array" || hint === "object") && /^[[{]/.test(written)) {
+    const json = parsedJson(written)
+    if (Array.isArray(json) ? hint !== "object" : isObject(json) && hint !== "array") return json
+  }
   if ((written === "true" || written === "false") && (guess || hint === "boolean")) {
     return written === "true"
   }
@@ -237,50 +292,14 @@ function readLeaf(written: string, hint: Hint, nullable: boolean): unknown {
   return written
 }
 
-/** The written text typed like `sample`, the attr's current value or default; with none, guessed. */
-function castToSample(sample: unknown, written: Written, owner: string, path: string): unknown {
-  if (typeof written !== "string") {
-    if (sample !== null && sample !== undefined && typeof sample !== "object") {
-      throw new Refusal(`${owner} ${path} is one attribute, not ${path}.<key> attributes`)
-    }
-    if (Array.isArray(written)) {
-      const items: unknown[] = Array.isArray(sample) ? sample : []
-      return written.map((item, index) =>
-        castToSample(items[index] ?? items[0], item, owner, `${path}.${index}`),
-      )
-    }
-    const values = (sample !== null && !Array.isArray(sample) ? sample : undefined) as
-      | Record<string, unknown>
-      | undefined
-    return Object.fromEntries(
-      Object.entries(written).map(([key, value]) => [
-        key,
-        castToSample(
-          values && Object.hasOwn(values, key) ? values[key] : undefined,
-          value,
-          owner,
-          `${path}.${key}`,
-        ),
-      ]),
-    )
+function parsedJson(text: string): unknown {
+  try {
+    return JSON.parse(text)
+  } catch {
+    return undefined
   }
-  const hint = sampleHint(sample)
-  const value = readLeaf(written, hint, true)
-  if (value === null || hint === "text" || hint === "unknown") return value
-  if (hint === "number" && typeof value !== "number") {
-    throw new Refusal(`${owner} ${path} is a number, not "${written}"`)
-  }
-  if (hint === "boolean" && typeof value !== "boolean") {
-    throw new Refusal(`${owner} ${path} is true or false, not "${written}"`)
-  }
-  if ((hint === "array" || hint === "object") && typeof value === "string") {
-    throw new Refusal(`${owner} ${path} is written as ${path}.<key> attributes`)
-  }
-  return value
 }
 
-function guessedAll(written: Written): unknown {
-  if (typeof written === "string") return readLeaf(written, "unknown", true)
-  if (Array.isArray(written)) return written.map(guessedAll)
-  return Object.fromEntries(Object.entries(written).map(([key, value]) => [key, guessedAll(value)]))
+function isObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
 }

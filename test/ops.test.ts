@@ -133,13 +133,13 @@ describe("find", () => {
 })
 
 describe("mark", () => {
-  it("removes marks of the mark's type from the found text", () => {
+  it("removes marks of a type from the found text", () => {
     const tr = edit(doc, idList, {
       op: "mark",
       in: draw,
       find: "slices",
       action: "remove",
-      mark: schema.marks.bold.create(),
+      mark: schema.marks.bold,
     })
     expect(tr.doc.child(0).child(1).textContent).toBe("Draw a pizza cut into 4 slices.")
     expect(tr.doc.child(0).child(1).childCount).toBe(1)
@@ -405,6 +405,23 @@ describe("ids", () => {
     expect(refusal(doc, idList, op("other:3"))).toContain("is not in the document")
     expect(refusal(doc, idList, op("base:12"))).toContain("is not a block id")
     expect(refusal(doc, idList, op("not an id"))).toContain("is not a block id")
+    for (const cut of ["base:", "base: 0", "base:0x0", "base:00"]) {
+      expect(refusal(doc, idList, op(cut))).toContain("copy ids exactly")
+    }
+  })
+
+  it("takes one block named twice once in a delete, and refuses it twice in a set or rewrite", () => {
+    const tr = edit(doc, idList, { op: "delete", ids: [share, share] })
+    expect(tr.doc.child(0).childCount).toBe(2)
+    expect(
+      refusal(doc, idList, {
+        op: "rewrite",
+        nodes: [
+          { kind: "text", id: share, attrs: {}, inline: [] },
+          { kind: "text", id: share, attrs: {}, inline: [] },
+        ],
+      }),
+    ).toBe(`${share} is written twice in the same rewrite`)
   })
 
   it("names every block by the id of the position where it opens", () => {

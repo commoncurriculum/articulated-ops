@@ -3,14 +3,18 @@ import type { Node as PMNode } from "prosemirror-model"
 
 import { Refusal } from "./refusal"
 
+/** As `formatElementId` writes it, so an id cut short or retyped can't name another block. */
+const COUNTER = /^(0|[1-9]\d*)$/
+
 export function formatElementId(id: ElementId): string {
   return `${id.bunchId}:${id.counter}`
 }
 
 export function parseElementId(id: string): ElementId {
   const colon = id.lastIndexOf(":")
-  const counter = Number(id.slice(colon + 1))
-  if (colon <= 0 || !Number.isSafeInteger(counter) || counter < 0) {
+  const digits = id.slice(colon + 1)
+  const counter = Number(digits)
+  if (colon <= 0 || !COUNTER.test(digits) || !Number.isSafeInteger(counter)) {
     throw new Refusal(`"${id}" is not a block id; copy ids exactly as the document shows them`)
   }
   return { bunchId: id.slice(0, colon), counter }

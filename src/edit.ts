@@ -1,15 +1,17 @@
 import type { IdList } from "articulated"
-import { isEqual } from "lodash-es"
+import { isEqual, uniqBy } from "lodash-es"
 import {
   type Attrs,
   Fragment,
   type Mark,
+  type MarkType,
   type NodeType,
   type Node as PMNode,
   Slice,
 } from "prosemirror-model"
 import { ReplaceStep, Transform } from "prosemirror-transform"
 
+import { refuseUnknownAttrs } from "./attrs"
 import { locateBlock, type Located } from "./ids"
 import { kindOf } from "./kind"
 import { Refusal } from "./refusal"
@@ -43,9 +45,11 @@ export type Op =
    * text takes the marks of the text it replaces; content with marks or inline nodes is used as
    * written.
    */
-  | { op: "replace"; in: string; find?: string; nth?: number; content: readonly PMNode[] }
-  /** Adds `mark` to the found text, or removes marks of its type. */
-  | { op: "mark"; in: string; find: string; nth?: number; action: "add" | "remove"; mark: Mark }
+  | { op: "replace"; in: string; find: string; nth?: number; content: readonly PMNode[] }
+  | { op: "replace"; in: string; find?: undefined; nth?: undefined; content: readonly PMNode[] }
+  /** Adds `mark` to the found text, or removes the marks of a type from it. */
+  | { op: "mark"; in: string; find: string; nth?: number; action: "add"; mark: Mark }
+  | { op: "mark"; in: string; find: string; nth?: number; action: "remove"; mark: MarkType }
   /** Sets each block's attrs, and with `type` retypes it, keeping the attrs the new type has. */
   | { op: "set"; blocks: readonly { id: string; type?: NodeType; attrs: Attrs }[] }
   | {
@@ -119,7 +123,7 @@ class Editing {
     }
 
     const block = this.locate(within)
-    if (!block.node.isTextblock) {
+    if (!holdsText(block)) {
       throw new Refusal(
         `${within} is a <${block.node.type.name}>, not a text block; replace without find rewrites one text block`,
       )
@@ -127,29 +131,30 @@ class Editing {
     this.replaceInline(block, 0, block.node.content.size, content, marks)
   }
 
-  private markOp({ in: within, find, nth, action, mark }: Extract<Op, { op: "mark" }>) {
-    const { block, start, end } = this.find(within, find, nth)
+  private markOp(op: Extract<Op, { op: "mark" }>) {
+    const { block, start, end } = this.find(op.in, op.find, op.nth)
     const from = block.pos + 1 + start
     const to = block.pos + 1 + end
-    if (action === "add") this.tr.addMark(from, to, mark)
-    else this.tr.removeMark(from, to, mark.type)
+    if (op.action === "add") this.tr.addMark(from, to, op.mark)
+    else this.tr.removeMark(from, to, op.mark)
   }
 
   private setOp({ blocks }: Extract<Op, { op: "set" }>) {
-    const seen = new Set<number>()
-    for (const { id, type, attrs } of blocks) {
+    const each = this.locateEach(
+      blocks.map(({ id }) => id),
+      "set twice in the same set",
+    )
+    blocks.forEach(({ id, type, attrs }, index) => {
       if (type === undefined && Object.keys(attrs).length === 0) {
         throw new Refusal("set takes a type, attributes, or both")
       }
-      const located = this.locate(id)
-      if (seen.has(located.pos)) throw new Refusal(`${id} is set twice in the same set`)
-      seen.add(located.pos)
+      const located = each[index]
       if (type === undefined || type === located.node.type) {
         this.setChangedAttrs(located, attrs)
       } else {
         this.setType(located, type, { ...keptAttrs(located.node, type), ...attrs }, id)
       }
-    }
+    })
   }
 
   private insertOp({ at, id, content }: Extract<Op, { op: "insert" }>) {
@@ -160,7 +165,10 @@ class Editing {
   }
 
   private deleteOp({ ids }: Extract<Op, { op: "delete" }>) {
-    const located = [...new Set(ids)].map((id) => this.locate(id))
+    const located = uniqBy(
+      ids.map((id) => this.locate(id)),
+      "pos",
+    )
     const outermost = located.filter(
       (inner) => !located.some((outer) => outer !== inner && contains(outer, inner)),
     )
@@ -188,7 +196,7 @@ class Editing {
   private joinOp({ first: firstId, second: secondId, separator }: Extract<Op, { op: "join" }>) {
     const first = this.locate(firstId)
     const second = this.locate(secondId)
-    if (!first.node.isTextblock || !second.node.isTextblock) {
+    if (!holdsText(first) || !holdsText(second)) {
       throw new Refusal("join takes two text blocks")
     }
     if (second.pos !== first.pos + first.node.nodeSize) {
@@ -200,12 +208,13 @@ class Editing {
 
   private rewriteOp({ nodes }: Extract<Op, { op: "rewrite" }>) {
     if (nodes.length === 0) throw new Refusal("rewrite holds no nodes")
-    const targets = nodes.map((rewrite) => ({ rewrite, located: this.locate(rewrite.id) }))
+    const each = this.locateEach(
+      nodes.map(({ id }) => id),
+      "written twice in the same rewrite",
+    )
+    const targets = nodes.map((rewrite, index) => ({ rewrite, located: each[index] }))
     for (const a of targets) {
-      if (targets.some((b) => b !== a && b.located.pos === a.located.pos)) {
-        throw new Refusal(`${a.rewrite.id} is written twice in the same rewrite`)
-      }
-      if (targets.some((b) => b !== a && contains(b.located, a.located))) {
+      if (targets.some((b) => contains(b.located, a.located))) {
         throw new Refusal(`${a.rewrite.id} is inside another node in the same rewrite`)
       }
     }
@@ -239,7 +248,7 @@ class Editing {
       childAt.set(pos + 1 + offset, { node: child, pos: pos + 1 + offset }),
     )
     let cursor = pos + 1
-    let previous: Located | undefined
+    const kept = new Set<number>()
     let pending: PMNode[] = []
 
     const fillTo = (end: number) => {
@@ -258,14 +267,14 @@ class Editing {
       if (!existing) {
         throw new Refusal(`${child.id} is not a child of ${id}; rewrite can't move nodes`)
       }
-      if (existing === previous) throw new Refusal(`${child.id} is written twice in ${id}`)
+      if (kept.has(existing.pos)) throw new Refusal(`${child.id} is written twice in ${id}`)
       if (existing.pos < cursor) {
         throw new Refusal(`${child.id} is out of order; rewrite can't move nodes`)
       }
       fillTo(existing.pos)
       if (child.kind !== "keep") this.rewriteNode(child, existing)
       cursor = existing.pos + existing.node.nodeSize
-      previous = existing
+      kept.add(existing.pos)
     }
     fillTo(pos + node.nodeSize - 1)
   }
@@ -300,7 +309,7 @@ class Editing {
 
   private inheritedMarks(block: Located, from: number, to: number): readonly Mark[] {
     if (from === to) {
-      return from > block.pos + 1 ? (this.doc.nodeAt(from - 1)?.marks ?? []) : []
+      return from > block.pos + 1 ? (this.doc.resolve(from).nodeBefore?.marks ?? []) : []
     }
     let common: readonly Mark[] | null = null
     this.doc.nodesBetween(from, to, (node) => {
@@ -318,7 +327,7 @@ class Editing {
     const scope = this.locate(within)
     const hits = this.findAll(scope, text)
     if (hits.length === 0) {
-      const shown = scope.node.isTextblock ? `; its text is "${plainText(scope.node.content)}"` : ""
+      const shown = holdsText(scope) ? `; its text is "${plainText(scope.node.content)}"` : ""
       throw new Refusal(`"${text}" is not in ${within}${shown}`)
     }
     if (nth !== undefined) {
@@ -336,11 +345,12 @@ class Editing {
 
   private findAll(scope: Located, text: string): Hit[] {
     const blocks: Located[] = []
-    if (scope.node.isTextblock) blocks.push(scope)
+    if (holdsText(scope)) blocks.push(scope)
     else {
       scope.node.descendants((node, offset) => {
-        if (node.isTextblock) blocks.push({ node, pos: scope.pos + 1 + offset })
-        return !node.isTextblock
+        const block = { node, pos: scope.pos + 1 + offset }
+        if (holdsText(block)) blocks.push(block)
+        return !holdsText(block)
       })
     }
 
@@ -358,12 +368,24 @@ class Editing {
     return locateBlock(this.doc, this.idList, id)
   }
 
+  /** Each id's block, refusing one block named twice, however its ids are spelled. */
+  private locateEach(ids: readonly string[], twice: string): Located[] {
+    const located = ids.map((id) => this.locate(id))
+    located.forEach((block, index) => {
+      if (located.findIndex(({ pos }) => pos === block.pos) !== index) {
+        throw new Refusal(`${ids[index]} is ${twice}`)
+      }
+    })
+    return located
+  }
+
   private placement(at: Extract<Op, { op: "insert" }>["at"], id: string, nodes: Fragment): number {
     const { node, pos } = this.locate(id)
     if (at === "before") return pos
     if (at === "after") return pos + node.nodeSize
-    if (node.isLeaf || node.isTextblock)
+    if (kindOf(node.type) !== "container") {
       throw new Refusal(`${id} holds no blocks; use before or after`)
+    }
     if (at === "end") return pos + node.nodeSize - 1
     // The first place the blocks fit, so a container's required first child stays first.
     let offset = 0
@@ -376,7 +398,7 @@ class Editing {
 
   /** One AttrStep per changed attr, so a concurrent edit to another attr still applies. */
   private setChangedAttrs({ node, pos }: Located, attrs: Attrs): void {
-    refuseUnknownAttrs(node.type, attrs)
+    refuseUnknownAttrs(node.type, Object.keys(attrs))
     for (const [name, value] of Object.entries(attrs)) {
       if (!isEqual(node.attrs[name], value)) {
         this.tr.setNodeAttribute(this.tr.mapping.map(pos, 1), name, value)
@@ -385,7 +407,7 @@ class Editing {
   }
 
   private setType({ pos }: Located, type: NodeType, attrs: Attrs, id: string): void {
-    refuseUnknownAttrs(type, attrs)
+    refuseUnknownAttrs(type, Object.keys(attrs))
     try {
       this.tr.setNodeMarkup(this.tr.mapping.map(pos, 1), type, attrs)
     } catch (error) {
@@ -407,16 +429,12 @@ class Editing {
   }
 }
 
-function contains(outer: Located, inner: Located): boolean {
-  return inner.pos > outer.pos && inner.pos < outer.pos + outer.node.nodeSize
+function holdsText({ node }: Located): boolean {
+  return kindOf(node.type) === "text"
 }
 
-/** ProseMirror would drop an attr its type doesn't have, so the op would quietly do nothing. */
-function refuseUnknownAttrs(type: NodeType, attrs: Attrs): void {
-  const specs = type.spec.attrs ?? {}
-  for (const name of Object.keys(attrs)) {
-    if (!Object.hasOwn(specs, name)) throw new Refusal(`<${type.name}> has no attribute "${name}"`)
-  }
+function contains(outer: Located, inner: Located): boolean {
+  return inner.pos > outer.pos && inner.pos < outer.pos + outer.node.nodeSize
 }
 
 function keptAttrs(node: PMNode, type: NodeType): Record<string, unknown> {

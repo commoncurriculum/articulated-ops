@@ -34,6 +34,13 @@ export interface XmlReaderOptions {
   newAttrs?: (type: NodeType) => Attrs
 }
 
+export interface InlineOptions {
+  /** Drop line breaks at the ends, and the spaces around them; replacing found words doesn't. */
+  trim: boolean
+  /** The block's `whitespace`: in "pre", text is kept exactly as written. */
+  whitespace?: "pre" | "normal"
+}
+
 const ELEMENT_NODE = 1
 const TEXT_NODE = 3
 const CDATA_SECTION_NODE = 4
@@ -52,13 +59,9 @@ export class XmlReader {
     this.newAttrs = options.newAttrs ?? (() => ({}))
   }
 
-  /**
-   * Inline content: text, marks and inline nodes. Line breaks with the spaces around them become
-   * one space. With `trim`, spaces at the ends are dropped; without it (replacing found words)
-   * they are part of the new text.
-   */
-  inline(source: string, { trim }: { trim: boolean }): PMNode[] {
-    return this.refuseEscapedTags(this.inlineFrom(this.parse(source), trim), "")
+  /** Inline content: text, marks and inline nodes. */
+  inline(source: string, options: InlineOptions): PMNode[] {
+    return this.refuseEscapedTags(this.inlineFrom(this.parse(source), options), "")
   }
 
   /** Blocks written without ids. */
@@ -99,7 +102,7 @@ export class XmlReader {
       if (error instanceof Refusal) return xml
       throw error
     }
-    return plainText(Fragment.from(this.inlineFrom(root, false)))
+    return plainText(Fragment.from(this.inlineFrom(root, { trim: false })))
   }
 
   /**
@@ -158,7 +161,10 @@ export class XmlReader {
       return { kind, id, attrs }
     }
     if (kind === "text") {
-      const inline = this.refuseEscapedTags(this.inlineFrom(element, true), current.textContent)
+      const inline = this.refuseEscapedTags(
+        this.inlineFrom(element, { trim: true, whitespace: type.whitespace }),
+        current.textContent,
+      )
       return { kind, id, attrs, inline }
     }
     const children = childElements(
@@ -177,30 +183,46 @@ export class XmlReader {
     return { kind: "container", id, attrs, children }
   }
 
-  private inlineFrom(parent: Element, trim: boolean): PMNode[] {
+  /**
+   * Line breaks at the ends are pretty-printing. Elsewhere a line break with the spaces around it
+   * is one space, as ProseMirror reads HTML, unless `whitespace` is "pre".
+   */
+  private inlineFrom(parent: Element, { trim, whitespace }: InlineOptions): PMNode[] {
+    const pre = whitespace === "pre"
     const nodes = this.inlineChildren(parent, [])
-    if (!trim) return nodes
+    if (pre) return nodes
+    if (trim) this.trimLineBreaks(nodes)
+    return this.collapseLineBreaks(nodes)
+  }
+
+  private collapseLineBreaks(nodes: PMNode[]): PMNode[] {
+    return nodes.map((node) =>
+      node.isText ? this.schema.text(node.text!.replace(/\s*\n\s*/g, " "), node.marks) : node,
+    )
+  }
+
+  private trimLineBreaks(nodes: PMNode[]): void {
     const first = nodes[0]
     if (first?.isText) {
-      const text = first.text!.trimStart()
+      const text = first.text!.replace(/^\s*\n\s*/, "")
       if (text === "") nodes.shift()
       else nodes[0] = this.schema.text(text, first.marks)
     }
     const last = nodes.at(-1)
     if (last?.isText) {
-      const text = last.text!.trimEnd()
+      const text = last.text!.replace(/\s*\n\s*$/, "")
       if (text === "") nodes.pop()
       else nodes[nodes.length - 1] = this.schema.text(text, last.marks)
     }
-    return nodes
   }
 
+  /** Text as written; `inlineFrom` decides what its line breaks mean. */
   private inlineChildren(parent: Element, marks: readonly Mark[]): PMNode[] {
     const nodes: PMNode[] = []
     // Some DOM implementations split text at each entity, so join a run of text nodes first.
     let pending = ""
     const flushText = () => {
-      const text = pending.replace(/\s*\n\s*/g, " ")
+      const text = pending
       pending = ""
       if (text !== "") nodes.push(this.schema.text(text, marks))
     }
@@ -223,7 +245,9 @@ export class XmlReader {
           throw new Refusal(`<${element.nodeName}> is not a mark or an inline node`)
         }
         if (nodeType.isLeaf) refuseLeafContent(element)
-        const content = nodeType.isLeaf ? [] : this.inlineChildren(element, [])
+        const content = nodeType.isLeaf
+          ? []
+          : this.inlineFrom(element, { trim: false, whitespace: nodeType.whitespace })
         nodes.push(
           this.createNode(nodeType, this.attributes(element.attributes, nodeType), content, marks),
         )
@@ -258,7 +282,10 @@ export class XmlReader {
         refuseLeafContent(element)
         return []
       case "text":
-        return this.refuseEscapedTags(this.inlineFrom(element, true), "")
+        return this.refuseEscapedTags(
+          this.inlineFrom(element, { trim: true, whitespace: type.whitespace }),
+          "",
+        )
       case "container":
         return this.blocksFrom(element)
     }
