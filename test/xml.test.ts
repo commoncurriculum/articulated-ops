@@ -426,6 +426,8 @@ describe("attrs", () => {
     const namedReader = new XmlReader({ schema: named, parser })
     const [block] = namedReader.blocks('<paragraph constructor="x">a</paragraph>')
     expect(block!.attrs).toEqual({ constructor: "x" })
+    const [plain] = namedReader.blocks("<paragraph>a</paragraph>")
+    expect(plain!.attrs).toEqual({ constructor: "" })
   })
 
   it("refuses an attr a zod field takes but its validate doesn't, whatever validate throws", () => {
@@ -461,6 +463,28 @@ describe("attrs", () => {
     const retype = { id, type: sized.nodes.q, attrs: { size: "big" } }
     expect(refused(() => edit(one, ids, { op: "set", blocks: [retype] }))).toBe(
       '<q> size can\'t be "big"',
+    )
+  })
+
+  it("rewrites text beside a default its validate refuses, but refuses an attr step over it", () => {
+    const sourced = new Schema({
+      nodes: {
+        doc: { content: "p+" },
+        p: {
+          content: "text*",
+          attrs: { src: { default: null, validate: "string" }, w: { default: 1 } },
+        },
+        text: {},
+      },
+    })
+    const sourcedReader = new XmlReader({ schema: sourced, parser })
+    const one = sourced.nodes.doc.create(null, sourced.nodes.p.create(null, sourced.text("hi")))
+    const ids = IdList.new().insertAfter(null, { bunchId: "v", counter: 0 }, one.content.size)
+    const id = toXml(one, ids).match(/<p id="([^"]+)"/)![1]!
+    const nodes = sourcedReader.rewrite(`<p id="${id}">hi there</p>`, one, ids)
+    expect(edit(one, ids, { op: "rewrite", nodes }).doc.textContent).toBe("hi there")
+    expect(refused(() => edit(one, ids, { op: "set", blocks: [{ id, attrs: { w: 2 } }] }))).toBe(
+      "<p> src can't be null",
     )
   })
 

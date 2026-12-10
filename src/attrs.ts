@@ -13,13 +13,21 @@ export function attrSpecs(type: NodeType | MarkType): AttrSpecs {
   return type.spec.attrs ?? {}
 }
 
-/** Refused here, as ProseMirror's own RangeError would read as a content error. */
-export function refuseMissingAttrs(type: NodeType | MarkType, attrs: Attrs): void {
-  for (const [name, spec] of Object.entries(attrSpecs(type))) {
-    if (!Object.hasOwn(spec, "default") && attrs[name] === undefined) {
-      throw new Refusal(`<${type.name}> needs the attribute "${name}"`)
-    }
+/**
+ * Every attr of `type`: the given value, else its default. Built here, as ProseMirror reads a
+ * missing attr named like `constructor` off the object's prototype.
+ */
+export function completeAttrs(type: NodeType | MarkType, given: Attrs): Attrs {
+  const specs = attrSpecs(type)
+  refuseUnknownAttrs(type, Object.keys(given), specs)
+  refuseInvalidAttrs(type, given)
+  const attrs: Record<string, unknown> = {}
+  for (const [name, spec] of Object.entries(specs)) {
+    if (Object.hasOwn(given, name) && given[name] !== undefined) attrs[name] = given[name]
+    else if (Object.hasOwn(spec, "default")) attrs[name] = spec.default
+    else throw new Refusal(`<${type.name}> needs the attribute "${name}"`)
   }
+  return attrs
 }
 
 /** As ProseMirror reads `validate`: type names joined by `|`, or a function that throws. */

@@ -18,7 +18,7 @@ import {
   Transform,
 } from "prosemirror-transform"
 
-import { attrSpecs, refuseInvalidAttrs, refuseMissingAttrs, refuseUnknownAttrs } from "./attrs"
+import { attrSpecs, completeAttrs, refuseInvalidAttrs, refuseUnknownAttrs } from "./attrs"
 import { locateBlock, type Located } from "./ids"
 import { kindOf } from "./kind"
 import { Refusal } from "./refusal"
@@ -389,20 +389,22 @@ class Editing {
   /** One AttrStep per changed attr, so a concurrent edit to another attr still applies. */
   private setChangedAttrs({ node, pos }: Located, attrs: Attrs): void {
     refuseUnknownAttrs(node.type, Object.keys(attrs))
-    refuseInvalidAttrs(node.type, attrs)
-    for (const [name, value] of Object.entries(attrs)) {
-      if (!isEqual(node.attrs[name], value)) {
-        this.apply(
-          new AttrStep(this.tr.mapping.map(pos, 1), name, value),
-          `set ${name} on <${node.type.name}>`,
-        )
-      }
+    const changed = Object.entries(attrs).filter(
+      ([name, value]) => !isEqual(node.attrs[name], value),
+    )
+    if (changed.length === 0) return
+    // Each AttrStep re-creates the node, so ProseMirror checks every attr, not only the changed one.
+    refuseInvalidAttrs(node.type, { ...node.attrs, ...Object.fromEntries(changed) })
+    for (const [name, value] of changed) {
+      this.apply(
+        new AttrStep(this.tr.mapping.map(pos, 1), name, value),
+        `set ${name} on <${node.type.name}>`,
+      )
     }
   }
 
   /** Checked first in the doc as earlier steps left it, as `setNodeMarkup` throws past them. */
   private setType(pos: number, type: NodeType, attrs: Attrs, id: string): void {
-    refuseUnknownAttrs(type, Object.keys(attrs))
     const mapped = this.tr.mapping.map(pos, 1)
     const $pos = this.tr.doc.resolve(mapped)
     const node = $pos.nodeAfter!
@@ -412,9 +414,7 @@ class Editing {
     if (!type.validContent(node.content)) {
       throw new Refusal(`${id} can't become a <${type.name}>, which can't hold its content`)
     }
-    refuseMissingAttrs(type, attrs)
-    refuseInvalidAttrs(type, attrs)
-    this.tr.setNodeMarkup(mapped, type, attrs)
+    this.tr.setNodeMarkup(mapped, type, completeAttrs(type, attrs))
   }
 
   /** An insert (`from` = `to`) lands before content earlier steps put at the same place. */

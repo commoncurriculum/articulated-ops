@@ -9,7 +9,7 @@ import {
   type Schema,
 } from "prosemirror-model"
 
-import { refuseInvalidAttrs, refuseMissingAttrs } from "../attrs"
+import { completeAttrs } from "../attrs"
 import type { Keep, Rewrite } from "../edit"
 import { locateBlock } from "../ids"
 import { kindOf } from "../kind"
@@ -257,9 +257,8 @@ export class XmlReader {
       const markType = this.schema.marks[child.nodeName]
       if (markType) {
         const attrs = this.attributes(Array.from(child.attributes), markType)
-        refuseMissingAttrs(markType, attrs)
-        refuseInvalidAttrs(markType, attrs)
-        nodes.push(...this.inlineChildren(child, markType.create(attrs).addToSet(marks)))
+        const mark = markType.create(completeAttrs(markType, attrs))
+        nodes.push(...this.inlineChildren(child, mark.addToSet(marks)))
         continue
       }
       const nodeType = this.schema.nodes[child.nodeName]
@@ -302,13 +301,12 @@ export class XmlReader {
     content: PMNode[],
     marks: readonly Mark[] = [],
   ): PMNode {
-    refuseMissingAttrs(type, attrs)
-    refuseInvalidAttrs(type, attrs)
+    const complete = completeAttrs(type, attrs)
     const fragment = Fragment.from(content)
     if (!type.validContent(fragment)) {
       throw new Refusal(`<${type.name}> cannot hold that content`)
     }
-    return type.create(attrs, fragment, marks)
+    return type.create(complete, fragment, marks)
   }
 
   /**
