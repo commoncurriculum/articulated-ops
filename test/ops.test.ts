@@ -132,6 +132,32 @@ describe("mark", () => {
     expect(tr.doc.child(0).child(1).textContent).toBe("Draw a pizza cut into 4 slices.")
     expect(tr.doc.child(0).child(1).childCount).toBe(1)
   })
+
+  it("marks the nth match", () => {
+    const tr = edit(doc, idList, {
+      op: "mark",
+      in: draw,
+      find: "a",
+      nth: 2,
+      action: "add",
+      mark: schema.marks.highlight.create(),
+    })
+    const marked = tr.doc.child(0).child(1).child(1)
+    expect(marked.text).toBe("a")
+    expect(marked.marks.map((mark) => mark.type.name)).toEqual(["highlight"])
+  })
+
+  it("names the likelier text when none of a find's texts is there", () => {
+    expect(
+      refusal(doc, idList, {
+        op: "mark",
+        in: share,
+        find: ["Tom & Jerry", "Tom &amp; Jerry"],
+        action: "add",
+        mark: schema.marks.bold.create(),
+      }),
+    ).toContain(`"Tom & Jerry" is not in ${share}`)
+  })
 })
 
 describe("set", () => {
@@ -145,6 +171,12 @@ describe("set", () => {
     })
     expect(tr.doc.child(0).attrs.color).toBe("red")
     expect(tr.doc.child(1).attrs.color).toBe("blue")
+  })
+
+  it("makes no step for an attr already at the value", () => {
+    expect(
+      edit(doc, idList, { op: "set", blocks: [{ id: warmUp, attrs: { color: null } }] }).steps,
+    ).toEqual([])
   })
 
   it("retypes a block, keeping the attrs its new type has", () => {

@@ -2,7 +2,9 @@ import type { IdList } from "articulated"
 import type { Attrs, Mark, MarkType, Node as PMNode, NodeType, Schema } from "prosemirror-model"
 import type * as z from "zod"
 
-import { type Find, type Keep, locateBlock, type NewBlock, type Rewrite } from "../edit"
+import type { Find, Keep, NewBlock, Rewrite } from "../edit"
+import { locateBlock } from "../ids"
+import { kindOf } from "../kind"
 import { Refusal } from "../refusal"
 import { OBJECT_CHARACTER } from "../text"
 import { type AttributeFields, readAttributes, visibleDefaults } from "./attributes"
@@ -48,7 +50,7 @@ export class XmlReader {
    * they are part of the new text.
    */
   inline(source: string, { trim }: { trim: boolean }): PMNode[] {
-    return this.inlineFrom(this.parse(source), trim, "")
+    return this.refuseEscapedTags(this.inlineFrom(this.parse(source), trim), "")
   }
 
   /** Blocks written without ids. */
@@ -128,6 +130,7 @@ export class XmlReader {
     return root
   }
 
+  /** `plainText`'s rule, over XML not yet read into nodes. */
   private textOf(parent: Element): string {
     let text = ""
     for (const child of Array.from(parent.childNodes)) {
@@ -150,13 +153,14 @@ export class XmlReader {
       ...visibleDefaults(type.spec.attrs),
       ...this.attributes(written, type, current.attrs),
     }
-    if (type.isLeaf) {
+    const kind = kindOf(type)
+    if (kind === "leaf") {
       refuseLeafContent(element)
-      return { kind: "leaf", id, type, attrs }
+      return { kind, id, type, attrs }
     }
-    if (type.inlineContent) {
-      const inline = this.inlineFrom(element, true, current.textContent)
-      return { kind: "text", id, type, attrs, inline }
+    if (kind === "text") {
+      const inline = this.refuseEscapedTags(this.inlineFrom(element, true), current.textContent)
+      return { kind, id, type, attrs, inline }
     }
     const children = childElements(
       element,
@@ -174,9 +178,8 @@ export class XmlReader {
     return { kind: "container", id, type, attrs, children }
   }
 
-  /** `existing` is text already in the doc, whose literal tags are read back as text. */
-  private inlineFrom(parent: Element, trim: boolean, existing: string): PMNode[] {
-    const nodes = this.inlineChildren(parent, [], existing)
+  private inlineFrom(parent: Element, trim: boolean): PMNode[] {
+    const nodes = this.inlineChildren(parent, [])
     if (!trim) return nodes
     const first = nodes[0]
     if (first?.isText) {
@@ -193,14 +196,13 @@ export class XmlReader {
     return nodes
   }
 
-  private inlineChildren(parent: Element, marks: readonly Mark[], existing: string): PMNode[] {
+  private inlineChildren(parent: Element, marks: readonly Mark[]): PMNode[] {
     const nodes: PMNode[] = []
     // Some DOM implementations split text at each entity, so join a run of text nodes first.
     let pending = ""
     const flushText = () => {
       const text = pending.replace(/\s*\n\s*/g, " ")
       pending = ""
-      this.refuseEscapedTags(text, existing)
       if (text !== "") nodes.push(this.schema.text(text, marks))
     }
     for (const child of Array.from(parent.childNodes)) {
@@ -214,9 +216,7 @@ export class XmlReader {
         const markType = this.schema.marks[element.nodeName]
         if (markType) {
           const attrs = this.attributes(element.attributes, markType)
-          nodes.push(
-            ...this.inlineChildren(element, markType.create(attrs).addToSet(marks), existing),
-          )
+          nodes.push(...this.inlineChildren(element, markType.create(attrs).addToSet(marks)))
           continue
         }
         const nodeType = this.schema.nodes[element.nodeName]
@@ -252,11 +252,15 @@ export class XmlReader {
   }
 
   private blockContent(element: Element, type: NodeType): PMNode[] {
-    if (type.isLeaf) {
-      refuseLeafContent(element)
-      return []
+    switch (kindOf(type)) {
+      case "leaf":
+        refuseLeafContent(element)
+        return []
+      case "text":
+        return this.refuseEscapedTags(this.inlineFrom(element, true), "")
+      case "container":
+        return this.blocksFrom(element)
     }
-    return type.inlineContent ? this.inlineFrom(element, true, "") : this.blocksFrom(element)
   }
 
   private createNode(
@@ -268,19 +272,26 @@ export class XmlReader {
     try {
       return type.createChecked({ ...attrs, ...this.newAttrs(type) }, content, marks)
     } catch (error) {
-      throw new Refusal(`<${type.name}> cannot hold that content: ${(error as Error).message}`)
+      if (!(error instanceof RangeError)) throw error
+      throw new Refusal(`<${type.name}> cannot hold that content: ${error.message}`)
     }
   }
 
-  /** An escaped tag (`&lt;bold&gt;`) that isn't already in the doc's text is a tag gone wrong. */
-  private refuseEscapedTags(text: string, existing: string): void {
-    for (const [tag, name] of text.matchAll(/<\/?([A-Za-z]+)[\s/>]/g)) {
-      if ((this.schema.marks[name] || this.schema.nodes[name]) && !existing.includes(tag)) {
-        throw new Refusal(
-          `the text holds an escaped <${name}> tag; write tags as XML, not escaped (&lt;)`,
-        )
+  /**
+   * Text read as `&lt;bold&gt;` is a tag escaped by mistake, unless `existing`, the text already
+   * in the doc, holds it too.
+   */
+  private refuseEscapedTags(nodes: PMNode[], existing: string): PMNode[] {
+    for (const node of nodes) {
+      for (const [tag, name] of (node.text ?? "").matchAll(/<\/?([A-Za-z_][\w-]*)[\s/>]/g)) {
+        if ((this.schema.marks[name] || this.schema.nodes[name]) && !existing.includes(tag)) {
+          throw new Refusal(
+            `the text holds an escaped <${name}> tag; write tags as XML, not escaped (&lt;)`,
+          )
+        }
       }
     }
+    return nodes
   }
 }
 

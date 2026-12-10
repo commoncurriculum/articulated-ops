@@ -2,8 +2,30 @@ import { type Fragment, Mark, type Node as PMNode } from "prosemirror-model"
 
 const WORD = /[\p{L}\p{N}_']/u
 
+/**
+ * Where `next` differs from `old`, by whole words: the range of `old` to replace, as offsets
+ * into it, and the nodes to put there; null when they're the same. Without `compareMarks`,
+ * text that differs only in marks is the same.
+ */
+export function diffInline(
+  old: Fragment,
+  next: Fragment,
+  { compareMarks }: { compareMarks: boolean },
+): { from: number; to: number; middle: PMNode[] } | null {
+  const oldUnits = units(old)
+  const nextUnits = units(next)
+  const same = compareMarks ? sameTextAndMarks : sameText
+  const { prefix, suffix } = changedWords(oldUnits, nextUnits, same)
+  if (prefix === oldUnits.length && prefix === nextUnits.length) return null
+  return {
+    from: size(oldUnits.slice(0, prefix)),
+    to: old.size - size(oldUnits.slice(oldUnits.length - suffix)),
+    middle: nextUnits.slice(prefix, nextUnits.length - suffix),
+  }
+}
+
 /** Each character (code point) of text as its own node, and each inline node. */
-export function units(content: Fragment): PMNode[] {
+function units(content: Fragment): PMNode[] {
   const out: PMNode[] = []
   content.forEach((node) => {
     if (!node.isText) return void out.push(node)
@@ -12,15 +34,15 @@ export function units(content: Fragment): PMNode[] {
   return out
 }
 
-export function size(nodes: PMNode[]): number {
+function size(nodes: PMNode[]): number {
   return nodes.reduce((total, node) => total + node.nodeSize, 0)
 }
 
-export function sameText(a: PMNode, b: PMNode): boolean {
+function sameText(a: PMNode, b: PMNode): boolean {
   return a.isText && b.isText ? a.text === b.text : a.eq(b)
 }
 
-export function sameTextAndMarks(a: PMNode, b: PMNode): boolean {
+function sameTextAndMarks(a: PMNode, b: PMNode): boolean {
   return a.isText && b.isText ? a.text === b.text && Mark.sameSet(a.marks, b.marks) : a.eq(b)
 }
 
@@ -28,7 +50,7 @@ export function sameTextAndMarks(a: PMNode, b: PMNode): boolean {
  * How many units at the start and at the end are the same, shrunk to whole words, so a changed
  * word is replaced whole rather than patched letter by letter.
  */
-export function changedWords(
+function changedWords(
   old: PMNode[],
   next: PMNode[],
   same: (a: PMNode, b: PMNode) => boolean,

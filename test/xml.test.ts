@@ -1,6 +1,7 @@
 import { IdList } from "articulated"
 import { Schema } from "prosemirror-model"
 import { describe, expect, it } from "vitest"
+import * as z from "zod"
 
 import { edit } from "../src"
 import { toXml, XmlReader } from "../src/xml"
@@ -153,6 +154,19 @@ describe("XmlReader", () => {
     expect(edit(doc, idList, { op: "rewrite", nodes }).steps).toEqual([])
     expect(nodes[0]).toMatchObject({
       attrs: { meta: { a: "b", n: 2 }, width: 300, tags: ["007", "x"], alt: "42", list: [] },
+    })
+    const [made] = plainReader.blocks('<figure width="300" alt="42" caption="7">x</figure>')
+    expect(made.attrs).toMatchObject({ width: 300, alt: 42, caption: "7" })
+  })
+
+  it("reads a zod field whose shape it can't follow, such as a union, by guessing", () => {
+    const unionReader = new XmlReader({
+      schema,
+      parser,
+      attrSchemas: { heading: z.object({ level: z.union([z.number(), z.null()]) }) },
+    })
+    expect(unionReader.attributes([{ name: "level", value: "3" }], schema.nodes.heading)).toEqual({
+      level: 3,
     })
   })
 

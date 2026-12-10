@@ -5,16 +5,17 @@ import {
   Fragment,
   type Mark,
   type MarkType,
-  type Node as PMNode,
   type NodeType,
+  type Node as PMNode,
   Slice,
 } from "prosemirror-model"
 import { ReplaceStep, Transform } from "prosemirror-transform"
 
-import { parseElementId } from "./ids"
+import { locateBlock, type Located } from "./ids"
+import { kindOf } from "./kind"
 import { Refusal } from "./refusal"
-import { OBJECT_CHARACTER } from "./text"
-import { changedWords, sameText, sameTextAndMarks, size, units } from "./word-diff"
+import { plainText } from "./text"
+import { diffInline } from "./word-diff"
 
 /**
  * A text to look for. Given several, the first one found is used: a caller that can't tell
@@ -73,27 +74,6 @@ export function edit(doc: PMNode, idList: IdList, op: Op): Transform {
   const editing = new Editing(doc, idList)
   editing.run(op)
   return editing.tr
-}
-
-export interface Located {
-  node: PMNode
-  pos: number
-}
-
-/** The block `id` names, or a Refusal saying why it names none. */
-export function locateBlock(doc: PMNode, idList: IdList, id: string): Located {
-  const elementId = parseElementId(id)
-  if (!idList.has(elementId)) {
-    throw new Refusal(
-      `${id} is not in the document; it may have been deleted, so read the document again`,
-    )
-  }
-  const pos = idList.indexOf(elementId)
-  const node = doc.nodeAt(pos)
-  if (!node || node.isInline) {
-    throw new Refusal(`${id} is not a block id; copy ids from the id attributes in the document`)
-  }
-  return { node, pos }
 }
 
 interface Hit {
@@ -172,7 +152,7 @@ class Editing {
       }
       const located = this.locate(id)
       if (type === undefined || type === located.node.type) {
-        for (const [name, value] of Object.entries(attrs)) this.setAttribute(located, name, value)
+        this.setChangedAttrs(located, attrs)
       } else {
         this.setType(located, type, { ...keptAttrs(located.node, type), ...attrs }, id)
       }
@@ -243,12 +223,10 @@ class Editing {
         `${rewrite.id} is a <${node.type.name}>, not a <${rewrite.type.name}>; change a type with set`,
       )
     }
-    if (rewrite.kind !== kindOf(node)) {
-      throw new Refusal(`${rewrite.id} is a ${kindOf(node)} node, not a ${rewrite.kind} node`)
+    if (rewrite.kind !== kindOf(node.type)) {
+      throw new Refusal(`${rewrite.id} is a ${kindOf(node.type)} node, not a ${rewrite.kind} node`)
     }
-    for (const [name, value] of Object.entries(rewrite.attrs)) {
-      if (!isEqual(node.attrs[name], value)) this.setAttribute(located, name, value)
-    }
+    this.setChangedAttrs(located, rewrite.attrs)
     if (rewrite.kind === "text") {
       this.replaceInline(located, 0, node.content.size, rewrite.inline, "as-written")
     } else if (rewrite.kind === "container") {
@@ -320,15 +298,14 @@ class Editing {
     inline: readonly PMNode[],
     marks: "inherit" | "as-written",
   ): void {
-    const old = units(block.node.content.cut(start, end))
-    const next = units(Fragment.from(inline))
-    const same = marks === "inherit" ? sameText : sameTextAndMarks
-    const { prefix, suffix } = changedWords(old, next, same)
-    if (prefix === old.length && prefix === next.length) return
+    const diff = diffInline(block.node.content.cut(start, end), Fragment.from(inline), {
+      compareMarks: marks === "as-written",
+    })
+    if (!diff) return
 
-    const from = block.pos + 1 + start + size(old.slice(0, prefix))
-    const to = block.pos + 1 + end - size(old.slice(old.length - suffix))
-    let middle = next.slice(prefix, next.length - suffix)
+    const from = block.pos + 1 + start + diff.from
+    const to = block.pos + 1 + start + diff.to
+    let middle = diff.middle
     if (marks === "inherit") {
       const inherited = this.inheritedMarks(block, from, to)
       middle = middle.map((unit) => unit.mark(inherited))
@@ -365,7 +342,7 @@ class Editing {
 
     if (hits.length === 0) {
       const shown = scope.node.isTextblock ? `; its text is "${plainText(scope.node)}"` : ""
-      throw new Refusal(`"${searched}" is not in ${within}${shown}`)
+      throw new Refusal(`"${texts[0]}" is not in ${within}${shown}`)
     }
     if (nth !== undefined) {
       const hit = hits[nth - 1]
@@ -420,16 +397,21 @@ class Editing {
     return pos + 1 + offset
   }
 
-  /** One AttrStep per attr, so a concurrent edit to another attr of the node still applies. */
-  private setAttribute({ pos }: Located, name: string, value: unknown): void {
-    this.tr.setNodeAttribute(this.tr.mapping.map(pos, 1), name, value)
+  /** One AttrStep per changed attr, so a concurrent edit to another attr still applies. */
+  private setChangedAttrs({ node, pos }: Located, attrs: Attrs): void {
+    for (const [name, value] of Object.entries(attrs)) {
+      if (!isEqual(node.attrs[name], value)) {
+        this.tr.setNodeAttribute(this.tr.mapping.map(pos, 1), name, value)
+      }
+    }
   }
 
   private setType({ pos }: Located, type: NodeType, attrs: Attrs, id: string): void {
     try {
       this.tr.setNodeMarkup(this.tr.mapping.map(pos, 1), type, attrs)
     } catch (error) {
-      throw new Refusal(`${id} can't become a <${type.name}>: ${(error as Error).message}`)
+      if (!(error instanceof RangeError)) throw error
+      throw new Refusal(`${id} can't become a <${type.name}>: ${error.message}`)
     }
   }
 
@@ -452,20 +434,6 @@ class Editing {
     const result = this.tr.maybeStep(new ReplaceStep(mappedFrom, mappedTo, slice))
     if (result.failed) throw new Refusal(`can't ${what}: ${result.failed}`)
   }
-}
-
-/** A text block's text, with each inline node as one object character, so indexes are offsets. */
-function plainText(block: PMNode): string {
-  let text = ""
-  block.forEach((child) => {
-    text += child.isText ? child.text! : OBJECT_CHARACTER
-  })
-  return text
-}
-
-function kindOf(node: PMNode): Rewrite["kind"] {
-  if (node.isTextblock) return "text"
-  return node.isLeaf ? "leaf" : "container"
 }
 
 function contains(outer: Located, inner: Located): boolean {

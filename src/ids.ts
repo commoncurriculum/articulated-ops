@@ -26,3 +26,24 @@ export function blockIds(doc: PMNode, idList: IdList): string[] {
   })
   return ids
 }
+
+export interface Located {
+  node: PMNode
+  pos: number
+}
+
+/** The block `id` names, or a Refusal saying why it names none. */
+export function locateBlock(doc: PMNode, idList: IdList, id: string): Located {
+  const elementId = parseElementId(id)
+  if (!idList.has(elementId)) {
+    throw new Refusal(
+      `${id} is not in the document; it may have been deleted, so read the document again`,
+    )
+  }
+  const pos = idList.indexOf(elementId)
+  const node = doc.nodeAt(pos)
+  if (!node || node.isInline) {
+    throw new Refusal(`${id} is not a block id; copy ids from the id attributes in the document`)
+  }
+  return { node, pos }
+}

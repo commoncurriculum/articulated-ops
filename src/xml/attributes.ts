@@ -14,7 +14,7 @@ export type AttributeFields = { readonly [name: string]: z.ZodType }
 type Written = string | Written[] | { [key: string]: Written }
 
 /** The XML's `id` is the block's ElementId, so a node attr named `id` can't be shown or written. */
-export const HIDDEN_ATTRIBUTES: ReadonlySet<string> = new Set(["id"])
+const ID_ATTRIBUTE = "id"
 
 /** An array index as JavaScript writes one: `0` or `12`, never `01`. */
 const INDEX = /^(0|[1-9]\d*)$/
@@ -26,7 +26,7 @@ const XML_NAME_PATH = /^[A-Za-z_][\w-]*(\.[\w-]+)*$/
 export function visibleDefaults(specs: AttributeSpecs = {}): Record<string, unknown> {
   return Object.fromEntries(
     Object.keys(specs)
-      .filter((name) => !HIDDEN_ATTRIBUTES.has(name) && "default" in specs[name])
+      .filter((name) => name !== ID_ATTRIBUTE && "default" in specs[name])
       .map((name) => [name, specs[name].default]),
   )
 }
@@ -42,7 +42,7 @@ export function attributesXml(attrs: Attrs, specs: AttributeSpecs = {}): string 
     .sort()
     .filter(
       (name) =>
-        !HIDDEN_ATTRIBUTES.has(name) && !(name in defaults && isEqual(defaults[name], attrs[name])),
+        name !== ID_ATTRIBUTE && !(name in defaults && isEqual(defaults[name], attrs[name])),
     )
     .flatMap((name) => attributePaths(name, attrs[name]))
     .map(([path, text]) => ` ${path}="${escapeXmlAttribute(text)}"`)
@@ -79,7 +79,7 @@ export function readAttributes(
   const owner = type.name
   const attrs: Record<string, unknown> = {}
   for (const [name, written] of writtenAttributes(attributes, owner)) {
-    if (!Object.hasOwn(specs, name) || HIDDEN_ATTRIBUTES.has(name)) {
+    if (!Object.hasOwn(specs, name) || name === ID_ATTRIBUTE) {
       throw new Refusal(`<${owner}> has no attribute "${name}"`)
     }
     const field = fields[name]
@@ -139,9 +139,15 @@ function refuseGaps(written: Written, owner: string, path: string): void {
   for (const [key, value] of Object.entries(written)) refuseGaps(value, owner, `${path}.${key}`)
 }
 
+/**
+ * The written text as the field's type where its shape says it; for a shape it doesn't (a
+ * union, a pipe), as guessed.
+ */
 function castToField(field: z.ZodType, written: Written, owner: string, name: string): unknown {
   const parsed = field.safeParse(rawFieldValue(field, written))
   if (!parsed.success) {
+    const guess = field.safeParse(guessedAll(written))
+    if (guess.success) return guess.data
     const issue = parsed.error.issues[0]
     const message = issue?.message ?? "invalid"
     if (typeof written === "string") {
@@ -233,7 +239,7 @@ function castToSample(sample: unknown, written: Written, owner: string, path: st
       ]),
     )
   }
-  if (sample === undefined) return guessed(written)
+  if (sample === undefined || sample === null) return guessed(written)
   if (typeof sample === "string") return written
   if (written === "null") return null
   if (typeof sample === "number") {
@@ -249,10 +255,14 @@ function castToSample(sample: unknown, written: Written, owner: string, path: st
     }
     return written === "true"
   }
-  if (written === "[]" && (sample === null || Array.isArray(sample))) return []
-  if (written === "{}" && sample !== null && sample !== undefined) return {}
-  if (sample !== null) throw new Refusal(`${owner} ${path} is written as ${path}.<key> attributes`)
-  return written
+  if (written === (Array.isArray(sample) ? "[]" : "{}")) return Array.isArray(sample) ? [] : {}
+  throw new Refusal(`${owner} ${path} is written as ${path}.<key> attributes`)
+}
+
+function guessedAll(written: Written): unknown {
+  if (typeof written === "string") return guessed(written)
+  if (Array.isArray(written)) return written.map(guessedAll)
+  return Object.fromEntries(Object.entries(written).map(([key, value]) => [key, guessedAll(value)]))
 }
 
 /** Text with no current value or default to type it. */
