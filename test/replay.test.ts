@@ -3,11 +3,12 @@ import { Slice } from "prosemirror-model"
 import { AddMarkStep, ReplaceStep, Transform } from "prosemirror-transform"
 import { describe, expect, it } from "vitest"
 
-import { applyUpdatesAtomic, captureTargetIds, generateUpdates, UpdateSchema } from "../src"
+import { applyUpdatesAtomic, captureTargetIds, edit, generateUpdates, UpdateSchema } from "../src"
 import {
   applyTransform,
   attrSchemas,
   docWithIds,
+  idsOf,
   paragraph,
   schema,
   section,
@@ -33,6 +34,12 @@ function concurrent(tr: Transform) {
   return { doc: tr.doc, idList: applyTransform(before.idList, tr, "concurrent") }
 }
 
+function updatesFrom(tr: Transform, idList = before.idList) {
+  return generateUpdates(tr, idList, new ElementIdGenerator(() => "edit"), () => ({}), {
+    captureTargets: true,
+  })[1]
+}
+
 describe("generateUpdates", () => {
   it.each([0, from, before.doc.content.size])("omits an empty replacement at %i", (position) => {
     const tr = new Transform(before.doc).step(new ReplaceStep(position, position, Slice.empty))
@@ -44,6 +51,70 @@ describe("generateUpdates", () => {
 })
 
 describe("applyUpdatesAtomic", () => {
+  it("merges disjoint replacements against the same original document", () => {
+    const current = concurrent(new Transform(before.doc).replaceWith(from, to, text("pasta")))
+    const updates = updatesFrom(
+      new Transform(before.doc).replaceWith(to + 1, to + 4, text("served")),
+    )
+    const result = applyUpdatesAtomic(updates, current, options)
+    expect(result.ok && result.doc.child(0).child(1).textContent).toBe("pasta served")
+  })
+
+  it("inserts after a deleted block at the position of its former anchor", () => {
+    const base = docWithIds(section("T", paragraph(text("A")), paragraph(text("B"))))
+    const parent = base.doc.resolve(1)
+    const start = parent.posAtIndex(1)
+    const end = parent.posAtIndex(2)
+    const tr = new Transform(base.doc).insert(end, paragraph(text("C")))
+    const [editedIds, updates] = generateUpdates(
+      tr,
+      base.idList,
+      new ElementIdGenerator(() => "edit"),
+      () => ({}),
+      { captureTargets: true },
+    )
+    const deleted = new Transform(base.doc).delete(start, end)
+    const current = { doc: deleted.doc, idList: applyTransform(base.idList, deleted, "concurrent") }
+    const result = applyUpdatesAtomic(updates, current, options)
+    expect(result.ok && result.doc.firstChild?.children.map((node) => node.textContent)).toEqual([
+      "T",
+      "C",
+      "B",
+    ])
+    expect(result.ok && result.idList.at(start)).toEqual(editedIds.at(end))
+  })
+
+  it("joins adjacent blocks with a separator and conflicts if another block intervened", () => {
+    const base = docWithIds(section("T", paragraph(text("A")), paragraph(text("B"))))
+    const [first, second] = idsOf(base.doc, base.idList, "paragraph")
+    const tr = edit(base.doc, base.idList, { op: "join", first, second, separator: " / " })
+    const updates = updatesFrom(tr, base.idList)
+    const joined = applyUpdatesAtomic(updates, base, options)
+    expect(joined.ok && joined.doc.child(0).child(1).textContent).toBe("A / B")
+
+    const inserted = new Transform(base.doc).insert(
+      base.doc.resolve(1).posAtIndex(2),
+      paragraph(text("C")),
+    )
+    const current = {
+      doc: inserted.doc,
+      idList: applyTransform(base.idList, inserted, "concurrent"),
+    }
+    expect(applyUpdatesAtomic(updates, current, options)).toMatchObject({ ok: false })
+  })
+
+  it("preserves unchanged legacy node attributes during a text edit", () => {
+    const heading = schema.nodes.heading.create({ level: "legacy" }, text("Old"))
+    const base = docWithIds(section("T", heading))
+    const tr = new Transform(base.doc).replaceWith(from, from + 3, text("New"))
+    const result = applyUpdatesAtomic(updatesFrom(tr, base.idList), base, options)
+    expect(result.ok && result.doc.child(0).child(1).toJSON()).toEqual({
+      type: "heading",
+      attrs: { level: "legacy" },
+      content: [{ type: "text", text: "New" }],
+    })
+  })
+
   it("refuses changed text inside the original replacement boundaries", () => {
     const range = {
       type: "delete",

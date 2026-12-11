@@ -313,6 +313,49 @@ describe("whitespace and round-tripping", () => {
 })
 
 describe("Xml.edit", () => {
+  it("keeps a paragraph with non-breaking spaces unchanged when its XML is copied back", () => {
+    const { doc, idList } = docWithIds(section("T", paragraph(text("\u00a0Text\u00a0"))))
+    const [id] = idsOf(doc, idList, "paragraph")
+    const opening = `<paragraph id="${id}">`
+    const content = xml.write(doc, idList).split(opening)[1]!.split("</paragraph>")[0]
+    expect(xml.edit(doc, idList, { op: "replace", in: id, content }).steps).toEqual([])
+  })
+
+  it("refuses nth without a find string", () => {
+    const [id] = idsOf(doc, idList, "paragraph")
+    expect(
+      refused(() => xml.edit(doc, idList, { op: "replace", in: id, content: "x", nth: 2 })),
+    ).toContain("find must be a string")
+  })
+
+  it("refuses set without a type or non-empty attributes", () => {
+    const ids = idsOf(doc, idList, "paragraph").slice(0, 1)
+    expect(refused(() => xml.edit(doc, idList, { op: "set", ids, attrs: [] }))).toContain(
+      "attrs must be non-empty",
+    )
+    expect(refused(() => xml.edit(doc, idList, { op: "set", ids }))).toContain("type")
+  })
+
+  it("refuses unknown marks and attributes on mark removal", () => {
+    const [id] = idsOf(doc, idList, "paragraph")
+    const target = { op: "mark", in: id, find: "hi" }
+    for (const action of ["add", "remove"]) {
+      expect(refused(() => xml.edit(doc, idList, { ...target, action, mark: "bogus" }))).toContain(
+        "mark must be",
+      )
+    }
+    expect(
+      refused(() =>
+        xml.edit(doc, idList, {
+          ...target,
+          action: "remove",
+          mark: "highlight",
+          attrs: [{ name: "color", value: "blue" }],
+        }),
+      ),
+    ).toContain("attrs must be undefined")
+  })
+
   it("preserves single-line spaces and trims pretty-print edges in whole-block replacements", () => {
     const [id] = idsOf(doc, idList, "paragraph")
     const replace = (content: string) =>
