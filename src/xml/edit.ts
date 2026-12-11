@@ -25,21 +25,21 @@ export function xmlEditSchema(schema: Schema) {
 
   return ark.or(
     {
-      verb: "'replace'",
+      op: "'replace'",
       in: "string",
       find: "string",
       content: "string",
       "nth?": OptPositiveInt,
     },
     {
-      verb: "'replace'",
+      op: "'replace'",
       in: "string",
       "find?": "undefined",
       content: "string",
       "nth?": "undefined",
     },
     ark({
-      verb: "'mark'",
+      op: "'mark'",
       in: "string",
       find: "string",
       action: "'add'",
@@ -48,7 +48,7 @@ export function xmlEditSchema(schema: Schema) {
       "nth?": OptPositiveInt,
     }).onUndeclaredKey("reject"),
     ark({
-      verb: "'mark'",
+      op: "'mark'",
       in: "string",
       find: "string",
       action: "'remove'",
@@ -57,27 +57,27 @@ export function xmlEditSchema(schema: Schema) {
       "nth?": OptPositiveInt,
     }).onUndeclaredKey("reject"),
     {
-      verb: "'set'",
+      op: "'set'",
       ids: NonEmptyIds,
       type: BlockType,
       "attrs?": OptionalAttrs,
     },
     {
-      verb: "'set'",
+      op: "'set'",
       ids: NonEmptyIds,
       "type?": "undefined",
       attrs: AttrEntries.atLeastLength(1),
     },
     {
-      verb: "'insert'",
+      op: "'insert'",
       at: "'before' | 'after' | 'start' | 'end'",
       id: "string",
       content: "string",
     },
-    { verb: "'delete'", ids: NonEmptyIds },
-    ark({ verb: "'split'", before: "string", into: "string" }).onUndeclaredKey("reject"),
-    { verb: "'join'", first: "string", second: "string", "separator?": "string | undefined" },
-    { verb: "'rewrite'", content: "string" },
+    { op: "'delete'", ids: NonEmptyIds },
+    ark({ op: "'split'", before: "string", into: "string" }).onUndeclaredKey("reject"),
+    { op: "'join'", first: "string", second: "string", "separator?": "string | undefined" },
+    { op: "'rewrite'", content: "string" },
   )
 }
 
@@ -85,13 +85,14 @@ export type XmlEdit = ReturnType<typeof xmlEditSchema>["inferIn"]
 type ParsedXmlEdit = ReturnType<typeof xmlEditSchema>["infer"]
 
 export function toOp(xml: Xml, doc: PMNode, idList: IdList, input: ParsedXmlEdit): Op {
-  switch (input.verb) {
+  const { op } = input
+  switch (op) {
     case "replace": {
       const { in: within, find, content, nth } = input
       const { node } = locateBlock(doc, idList, within)
       if (find === undefined) {
         return {
-          op: "replace",
+          op,
           in: within,
           content: xml.inline(
             node.type.whitespace === "pre" ? content : trimXmlWhitespace(content),
@@ -100,11 +101,11 @@ export function toOp(xml: Xml, doc: PMNode, idList: IdList, input: ParsedXmlEdit
         }
       }
       const inline = xml.inline(content, node)
-      return { op: "replace", in: within, find: xml.find(find), nth, content: inline }
+      return { op, in: within, find: xml.find(find), nth, content: inline }
     }
     case "mark": {
       const { in: within, find, action, mark, attrs = [], nth } = input
-      const found = { op: "mark", in: within, find: xml.find(find), nth } as const
+      const found = { op, in: within, find: xml.find(find), nth } as const
       return action === "remove"
         ? { ...found, action, type: mark }
         : { ...found, action, mark: xml.mark(mark, attrs) }
@@ -112,7 +113,7 @@ export function toOp(xml: Xml, doc: PMNode, idList: IdList, input: ParsedXmlEdit
     case "set": {
       const { ids, type, attrs = [] } = input
       return {
-        op: "set",
+        op,
         blocks: ids.map((id) => {
           const { node } = locateBlock(doc, idList, id)
           const target = type ?? node.type
@@ -123,19 +124,16 @@ export function toOp(xml: Xml, doc: PMNode, idList: IdList, input: ParsedXmlEdit
     }
     case "insert": {
       const { at, id, content } = input
-      return { op: "insert", at, id, content: xml.blocks(content) }
+      return { op, at, id, content: xml.blocks(content) }
     }
-    case "delete":
-      return { op: "delete", ids: input.ids }
     case "split": {
       const { before, into } = input
-      return { op: "split", before, into: xml.splitInto(into) }
-    }
-    case "join": {
-      const { first, second, separator } = input
-      return { op: "join", first, second, separator }
+      return { op, before, into: xml.splitInto(into) }
     }
     case "rewrite":
-      return { op: "rewrite", nodes: xml.rewrite(input.content, doc, idList) }
+      return { op, nodes: xml.rewrite(input.content, doc, idList) }
+    case "delete":
+    case "join":
+      return input
   }
 }

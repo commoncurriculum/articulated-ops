@@ -316,7 +316,7 @@ describe("Xml.edit", () => {
   it("decodes the XML edit and applies it to the named block", () => {
     const [id] = idsOf(doc, idList, "paragraph")
     const tr = xml.edit(doc, idList, {
-      verb: "replace",
+      op: "replace",
       in: id,
       find: '<mention name="Ada"/> &lt;say>',
       content: "<bold>Ada speaks</bold>",
@@ -324,7 +324,7 @@ describe("Xml.edit", () => {
     expect(tr.doc.child(0).child(1).textContent).toBe("Tom & Ada speaks hi")
     expect(tr.doc.child(0).child(1).child(1).marks).toEqual([schema.marks.bold.create()])
     expect(
-      refused(() => xml.edit(doc, idList, { verb: "set", ids: [id], type: "mention" })),
+      refused(() => xml.edit(doc, idList, { op: "set", ids: [id], type: "mention" })),
     ).toContain("type must be")
   })
 
@@ -340,7 +340,7 @@ describe("Xml.edit", () => {
     const codeDoc = pre.nodes.doc.create(null, block)
     const ids = IdList.new().insertAfter(null, { bunchId: "pre", counter: 0 }, codeDoc.content.size)
     const tr = new Xml({ schema: pre }).edit(codeDoc, ids, {
-      verb: "replace",
+      op: "replace",
       in: "pre:0",
       content: "  indented\n",
     })

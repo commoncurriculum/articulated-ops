@@ -54,7 +54,7 @@ import { Xml } from "articulated-ops/xml"
 const xml = new Xml({ schema, attrSchemas, newBlockAttrs })
 xml.write(doc, idList)
 xml.edit(doc, idList, {
-  verb: "insert",
+  op: "insert",
   at: "after",
   id,
   content: "<paragraph>New</paragraph>",
