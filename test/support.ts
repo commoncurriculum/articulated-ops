@@ -1,7 +1,7 @@
+import { type as ark } from "arktype"
 import { IdList } from "articulated"
 import { type Node as PMNode, Schema } from "prosemirror-model"
 import type { Transform } from "prosemirror-transform"
-import * as z from "zod"
 
 import { edit, type Op, Refusal } from "../src"
 import { Xml } from "../src/xml"
@@ -46,18 +46,18 @@ export const schema = new Schema({
 })
 
 export const attrSchemas = {
-  section: z.object({
-    color: z.string().nullable().default(null),
-    owner: z.object({ id: z.string(), since: z.number().optional() }).nullable().default(null),
+  section: ark({
+    color: "string | null = null",
+    owner: ark({ id: "string", "since?": "number" }).or("null").default(null),
   }),
-  title: z.object({ level: z.number().int() }),
-  paragraph: z.object({ tags: z.array(z.string()) }),
-  heading: z.object({ level: z.number().int() }),
-  stamp: z.object({ serial: z.string() }),
-  mention: z.object({ id: z.string().nullable(), name: z.string() }),
-  highlight: z.object({ color: z.string() }),
-  comment: z.object({ id: z.string() }),
-  link: z.object({ href: z.string(), title: z.string().nullable().default(null) }),
+  title: ark({ level: "number.integer" }),
+  paragraph: ark({ tags: "string[]" }),
+  heading: ark({ level: "number.integer" }),
+  stamp: ark({ serial: "string" }),
+  mention: ark({ id: "string | null", name: "string" }),
+  highlight: ark({ color: "string" }),
+  comment: ark({ id: "string" }),
+  link: ark({ href: "string", title: "string | null = null" }),
 }
 
 export const xml = new Xml({

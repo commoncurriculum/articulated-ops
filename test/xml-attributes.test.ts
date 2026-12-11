@@ -2,7 +2,6 @@ import { type as ark } from "arktype"
 import { IdList } from "articulated"
 import { Schema } from "prosemirror-model"
 import { describe, expect, it } from "vitest"
-import * as z from "zod"
 
 import { edit } from "../src"
 import { type AttrSchema, Xml } from "../src/xml"
@@ -41,7 +40,7 @@ describe("attributes and Standard Schema contracts", () => {
   })
 
   it("derives text and json formats across primitives, nullables, enums, literals, objects, and $refs", () => {
-    const sharedObj = z.object({ a: z.string(), n: z.number() })
+    const sharedObj = ark({ a: "string", n: "number" })
     const typed = new Schema({
       nodes: {
         doc: { content: "figure*" },
@@ -66,18 +65,18 @@ describe("attributes and Standard Schema contracts", () => {
     const figureXml = new Xml({
       schema: typed,
       attrSchemas: {
-        figure: z.object({
-          meta: sharedObj.nullable(),
-          secondary: sharedObj.nullable(),
-          width: z.int().nullable(),
-          tags: z.array(z.string()),
-          alt: z.string(),
-          kind: z.enum(["diagram", "photo"]),
-          caption: z.literal("").or(z.string()),
-          flag: z.boolean(),
-          nothing: z.null(),
+        figure: ark({
+          meta: sharedObj.or("null"),
+          secondary: sharedObj.or("null"),
+          width: "number.integer | null",
+          tags: "string[]",
+          alt: "string",
+          kind: "'diagram' | 'photo'",
+          caption: ark("''").or("string"),
+          flag: "boolean",
+          nothing: "null",
         }),
-        mention: z.object({ name: z.string() }),
+        mention: ark({ name: "string" }),
       },
     })
 
@@ -141,7 +140,7 @@ describe("attributes and Standard Schema contracts", () => {
       () =>
         new Xml({
           schema: simple,
-          attrSchemas: { box: z.object({}) as unknown as AttrSchema },
+          attrSchemas: { box: ark({}) as unknown as AttrSchema },
         }),
     ).toThrow('Key "count" does not exist')
 
@@ -149,7 +148,7 @@ describe("attributes and Standard Schema contracts", () => {
       () =>
         new Xml({
           schema: simple,
-          attrSchemas: { box: z.object({ count: z.unknown() }) },
+          attrSchemas: { box: ark({ count: "unknown" }) },
         }),
     ).toThrow("<box>.count has ambiguous XML type: unknown")
 
@@ -157,11 +156,19 @@ describe("attributes and Standard Schema contracts", () => {
       () =>
         new Xml({
           schema: simple,
-          attrSchemas: { box: z.object({ count: z.never().optional() }) },
+          attrSchemas: { box: ark({ "count?": "never" }) },
         }),
     ).toThrow("<box>.count accepts no XML value (undefined)")
 
-    for (const nonObject of [z.string(), z.array(z.string()), z.object({ count: z.never() })]) {
+    expect(
+      () =>
+        new Xml({
+          schema: simple,
+          attrSchemas: { box: ark({ count: "never" }) },
+        }),
+    ).toThrow("<box>.count accepts no XML value (never)")
+
+    for (const nonObject of [ark("string"), ark("string[]")]) {
       expect(
         () =>
           new Xml({
@@ -175,7 +182,7 @@ describe("attributes and Standard Schema contracts", () => {
       () =>
         new Xml({
           schema: simple,
-          attrSchemas: { box: z.object({ count: z.union([z.string(), z.number()]) }) },
+          attrSchemas: { box: ark({ count: "string | number" }) },
         }),
     ).toThrow("<box>.count has ambiguous XML type:")
   })
@@ -191,12 +198,10 @@ describe("attributes and Standard Schema contracts", () => {
         text: {},
       },
     })
-    const rangeSchema = z
-      .object({
-        start: z.number().int(),
-        end: z.number().int(),
-      })
-      .refine((attrs) => attrs.start <= attrs.end, "start must not exceed end")
+    const rangeSchema = ark({ start: "number.integer", end: "number.integer" }).narrow(
+      (attrs, ctx) =>
+        attrs.start <= attrs.end || ctx.reject({ message: "start must not exceed end" }),
+    )
     const rangeXml = new Xml({ schema: crossField, attrSchemas: { range: rangeSchema } })
 
     expect(refused(() => rangeXml.blocks('<range start="12" end="5">x</range>'))).toBe(
@@ -240,14 +245,14 @@ describe("attributes and Standard Schema contracts", () => {
     expect(refusedAttrs([["id", "x"]])).toBe('<section> has no attribute "id"')
     expect(refusedAttrs([["__proto__", "x"]])).toBe('<section> has no attribute "__proto__"')
     expect(refusedAttrs([["owner", '{"id":"x","since":"soon"}']])).toBe(
-      "section owner.since: Invalid input: expected number, received string",
+      "section owner.since: must be a number",
     )
     expect(refusedAttrs([["owner", "{bad"]])).toBe("section owner: must be a JSON string")
     expect(refusedAttrs([["level", "high"]], schema.nodes.heading)).toBe(
       "heading level: must be a JSON string",
     )
     expect(refusedAttrs([["level", '"high"']], schema.nodes.heading)).toBe(
-      "heading level: Invalid input: expected number, received string",
+      "heading level: must be a number",
     )
     expect(refusedAttrs([["tags", "a"]], schema.nodes.paragraph)).toBe(
       "paragraph tags: must be a JSON string",
@@ -268,10 +273,10 @@ describe("attributes and Standard Schema contracts", () => {
     const strictXml = new Xml({
       schema: strict,
       attrSchemas: {
-        item: z.object({
-          id: z.string(),
-          label: z.string(),
-          priority: z.number().int(),
+        item: ark({
+          id: "string",
+          label: "string",
+          priority: "number.integer",
         }),
       },
     })
@@ -283,10 +288,10 @@ describe("attributes and Standard Schema contracts", () => {
       refused(() =>
         strictXml.attributes([{ name: "priority", value: "false" }], strict.nodes.item),
       ),
-    ).toBe("item priority: Invalid input: expected number, received boolean")
+    ).toBe("item priority: must be a number")
   })
 
-  it("supports custom non-Zod Standard Schema objects and rejects async validators", () => {
+  it("supports custom Standard Schema objects and rejects async validators", () => {
     const customSchema: AttrSchema = {
       "~standard": {
         version: 1,
@@ -364,10 +369,10 @@ describe("attributes and Standard Schema contracts", () => {
     })
     const codeXml = new Xml({
       schema: coded,
-      attrSchemas: { p: z.object({ code: z.string().min(5) }) },
+      attrSchemas: { p: ark({ code: "string >= 5" }) },
     })
     expect(refused(() => codeXml.blocks('<p code="42">x</p>'))).toBe(
-      "p code: Too small: expected string to have >=5 characters",
+      "p code: must be at least 5 characters",
     )
   })
 
@@ -377,9 +382,9 @@ describe("attributes and Standard Schema contracts", () => {
       schema,
       attrSchemas: {
         ...attrSchemas,
-        section: z.object({
-          color: z.record(z.string(), z.unknown()).nullable(),
-          owner: z.object({ id: z.string() }).nullable(),
+        section: ark({
+          color: ark({ "[string]": "unknown" }).or("null"),
+          owner: ark({ id: "string" }).or("null"),
         }),
       },
     })
@@ -403,7 +408,7 @@ describe("attributes and Standard Schema contracts", () => {
     })
     const namedXml = new Xml({
       schema: named,
-      attrSchemas: { paragraph: z.object({ constructor: z.string() }) },
+      attrSchemas: { paragraph: ark({ constructor: "string" }) },
     })
     expect(namedXml.blocks('<paragraph constructor="x">a</paragraph>')[0]!.attrs).toEqual({
       constructor: "x",
@@ -435,13 +440,12 @@ describe("attributes and Standard Schema contracts", () => {
       },
       marks: { link: { attrs: { href: { validate: "string" } } } },
     })
-    const numOnly = z.number()
     const sizedXml = new Xml({
       schema: sized,
       attrSchemas: {
-        p: z.object({ size: numOnly }),
-        q: z.object({ size: numOnly }),
-        link: z.object({ href: numOnly }),
+        p: ark({ size: "number" }),
+        q: ark({ size: "number" }),
+        link: ark({ href: "number" }),
       },
     })
     expect(refused(() => sizedXml.blocks('<p size="2">a</p>'))).toBe("<p> size can't be 2")
@@ -486,7 +490,7 @@ describe("attributes and Standard Schema contracts", () => {
     })
     const sourcedXml = new Xml({
       schema: sourced,
-      attrSchemas: { p: z.object({ src: z.string(), w: z.number() }) },
+      attrSchemas: { p: ark({ src: "string", w: "number" }) },
     })
     expect(refused(() => sourcedXml.blocks("<p>hi</p>"))).toBe("<p> src can't be null")
 
@@ -538,7 +542,7 @@ describe("attributes and Standard Schema contracts", () => {
     })
     const undefXml = new Xml({
       schema: withUndef,
-      attrSchemas: { p: z.object({ opt: z.string().optional() }) },
+      attrSchemas: { p: ark({ "opt?": "string | undefined" }) },
     })
     const undefDoc = withUndef.nodes.doc.create(null, withUndef.nodes.p.create())
     const undefIds = IdList.new().insertAfter(
@@ -597,7 +601,7 @@ describe("attributes and Standard Schema contracts", () => {
     })
   })
 
-  it("accepts ArkType object schemas directly as attrSchemas", () => {
+  it("accepts ArkType object schemas directly and preserves transformed nulls on rewrite", () => {
     const arkDocSchema = new Schema({
       nodes: {
         doc: { content: "card+" },
@@ -663,11 +667,8 @@ describe("attributes and Standard Schema contracts", () => {
     const normalizingXml = new Xml({
       schema: normalizingSchema,
       attrSchemas: {
-        card: z.object({
-          tag: z
-            .string()
-            .nullable()
-            .transform((v) => (v === "" ? null : v)),
+        card: ark({
+          tag: ark("string | null").pipe((v) => (v === "" ? null : v)),
         }),
       },
     })

@@ -1,7 +1,7 @@
+import { type as ark } from "arktype"
 import { IdList } from "articulated"
 import { Schema } from "prosemirror-model"
 import { describe, expect, it } from "vitest"
-import * as z from "zod"
 
 import { edit, locateBlock } from "../src"
 import { blockToXml, toXml, Xml } from "../src/xml"
@@ -208,7 +208,7 @@ describe("whitespace and round-tripping", () => {
     })
     const preXml = new Xml({
       schema: pre,
-      attrSchemas: { mention: z.object({ name: z.string() }) },
+      attrSchemas: { mention: ark({ name: "string" }) },
     })
     const b = pre.marks.bold.create()
     const h = pre.marks.highlight.create()
@@ -518,7 +518,7 @@ describe("find, rewrite, splitInto, mark, and refusals", () => {
       schema,
       attrSchemas: {
         ...attrSchemas,
-        link: z.object({ href: z.number(), title: z.string().nullable().default(null) }),
+        link: ark({ href: "number", title: "string | null = null" }),
       },
     })
     expect(refused(() => numericLinkXml.mark("link", [{ name: "href", value: "5" }]))).toBe(
