@@ -64,15 +64,14 @@ export function compileAttrContracts(
 ): AttrContracts {
   const contracts = new Map<NodeType | MarkType, AttrContract>()
   const types: (NodeType | MarkType)[] = [
-    ...Object.values(schema.nodes).filter((node) => node !== schema.topNodeType),
+    ...Object.values(schema.nodes),
     ...Object.values(schema.marks),
   ]
 
   for (const type of types) {
     const names = Object.keys(visibleSpecs(type))
-    if (names.length === 0) continue
-
     const attrSchema = own(attrSchemas, type.name)
+    if (attrSchema === undefined && (names.length === 0 || type === schema.topNodeType)) continue
     if (attrSchema === undefined) {
       throw new Error(`missing attrSchema for <${type.name}> (${names.join(", ")})`)
     }

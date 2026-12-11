@@ -5,7 +5,7 @@ import { AddMarkStep, ReplaceAroundStep, ReplaceStep, Transform } from "prosemir
 import { describe, expect, it } from "vitest"
 
 import {
-  applyUpdatesAtomic,
+  applyUpdatesAtomically,
   captureTargetIds,
   edit,
   generateUpdates,
@@ -103,14 +103,14 @@ describe("XML edits replay after serialization", () => {
     expect(wire.length).toBeGreaterThan(0)
     expect(wire.every(hasUpdateTargets)).toBe(true)
 
-    const result = xml.applyUpdatesAtomic(wire, base)
+    const result = xml.applyUpdatesAtomically(wire, base)
     if (!result.ok) throw new Error(result.reason || "update conflict")
     expect(result.doc.toJSON()).toEqual(tr.doc.toJSON())
     expect(result.idList.saveCompact()).toEqual(ids.saveCompact())
   })
 })
 
-describe("applyUpdatesAtomic", () => {
+describe("applyUpdatesAtomically", () => {
   it.each([0, 1])("replays a ReplaceAroundStep with an empty leg at insert=%i", (insert) => {
     const start = from + 1
     const end = to - 1
@@ -123,7 +123,7 @@ describe("applyUpdatesAtomic", () => {
     if (update.type !== "replaceAround") throw new Error("expected a ReplaceAroundStep update")
     const empty = insert === 0 ? update.leftRange : update.rightRange
     expect(empty.type).toBe("empty")
-    const result = applyUpdatesAtomic(
+    const result = applyUpdatesAtomically(
       [UpdateSchema.assert(JSON.parse(JSON.stringify(update)))],
       before,
       options,
@@ -137,7 +137,7 @@ describe("applyUpdatesAtomic", () => {
     const updates = updatesFrom(
       new Transform(before.doc).replaceWith(to + 1, to + 4, text("served")),
     )
-    const result = applyUpdatesAtomic(updates, current, options)
+    const result = applyUpdatesAtomically(updates, current, options)
     expect(result.ok && result.doc.child(0).child(1).textContent).toBe("pasta served")
   })
 
@@ -152,7 +152,7 @@ describe("applyUpdatesAtomic", () => {
     })
     const deleted = new Transform(base.doc).delete(start, end)
     const current = { doc: deleted.doc, idList: applyTransform(base.idList, deleted, "concurrent") }
-    const result = applyUpdatesAtomic(updates, current, options)
+    const result = applyUpdatesAtomically(updates, current, options)
     expect(result.ok && result.doc.firstChild?.children.map((node) => node.textContent)).toEqual([
       "T",
       "C",
@@ -166,7 +166,7 @@ describe("applyUpdatesAtomic", () => {
     const [first, second] = idsOf(base.doc, base.idList, "paragraph")
     const tr = edit(base.doc, base.idList, { op: "join", first, second, separator: " / " })
     const updates = updatesFrom(tr, base.idList)
-    const joined = applyUpdatesAtomic(updates, base, options)
+    const joined = applyUpdatesAtomically(updates, base, options)
     expect(joined.ok && joined.doc.child(0).child(1).textContent).toBe("A / B")
 
     const inserted = new Transform(base.doc).insert(
@@ -177,14 +177,14 @@ describe("applyUpdatesAtomic", () => {
       doc: inserted.doc,
       idList: applyTransform(base.idList, inserted, "concurrent"),
     }
-    expect(applyUpdatesAtomic(updates, current, options)).toMatchObject({ ok: false })
+    expect(applyUpdatesAtomically(updates, current, options)).toMatchObject({ ok: false })
   })
 
   it("preserves unchanged legacy node attributes during a text edit", () => {
     const heading = schema.nodes.heading.create({ level: "legacy" }, text("Old"))
     const base = docWithIds(section("T", heading))
     const tr = new Transform(base.doc).replaceWith(from, from + 3, text("New"))
-    const result = applyUpdatesAtomic(updatesFrom(tr, base.idList), base, options)
+    const result = applyUpdatesAtomically(updatesFrom(tr, base.idList), base, options)
     expect(result.ok && result.doc.child(0).child(1).toJSON()).toEqual({
       type: "heading",
       attrs: { level: "legacy" },
@@ -201,25 +201,28 @@ describe("applyUpdatesAtomic", () => {
     }
     const update = UpdateSchema.assert({ type: "replace", range })
     const current = concurrent(new Transform(before.doc).insert(from + 2, text("X")))
-    expect(applyUpdatesAtomic([update], current, options)).toMatchObject({ ok: false, update })
+    expect(applyUpdatesAtomically([update], current, options)).toMatchObject({ ok: false, update })
     expect(current.doc.textContent).toBe("TpiXzza cut")
   })
 
   it("rejects an old mark when text within its target was replaced", () => {
     const current = concurrent(new Transform(before.doc).replaceWith(from + 1, to, text("ita")))
-    expect(applyUpdatesAtomic([mark], current, options)).toMatchObject({ ok: false, update: mark })
+    expect(applyUpdatesAtomically([mark], current, options)).toMatchObject({
+      ok: false,
+      update: mark,
+    })
   })
 
   it("does not mark new text just after the selection", () => {
     const current = concurrent(new Transform(before.doc).insert(to, text(" TODAY")))
-    const result = applyUpdatesAtomic([mark], current, options)
+    const result = applyUpdatesAtomically([mark], current, options)
     expect(result.ok && result.doc.nodeAt(from)?.text).toBe("pizza")
     expect(result.ok && result.doc.nodeAt(to)?.marks).toEqual([])
   })
 
   it("applies a mark when its former exclusive end was deleted", () => {
     const current = concurrent(new Transform(before.doc).delete(to, to + 1))
-    const result = applyUpdatesAtomic([mark], current, options)
+    const result = applyUpdatesAtomically([mark], current, options)
     expect(result.ok && result.doc.nodeAt(from)?.text).toBe("pizza")
     expect(result.ok && result.doc.nodeAt(from)?.marks[0]?.type.name).toBe("bold")
   })
@@ -231,14 +234,14 @@ describe("applyUpdatesAtomic", () => {
       UpdateSchema.assert({ type: "docAttr", attr: "missing", value: false }),
     ]
     for (const update of updates) {
-      expect(applyUpdatesAtomic([update], before, options)).toMatchObject({
+      expect(applyUpdatesAtomically([update], before, options)).toMatchObject({
         ok: false,
         update,
         reason: expect.stringContaining('has no attribute "missing"'),
       })
     }
     const noOp = UpdateSchema.assert({ ...nodeAttr, attr: "tags" })
-    const result = applyUpdatesAtomic([noOp], before, options)
+    const result = applyUpdatesAtomically([noOp], before, options)
     expect(result.ok && result.doc.eq(before.doc)).toBe(true)
     expect(result.ok && result.idList).toBe(before.idList)
   })
@@ -253,7 +256,7 @@ describe("applyUpdatesAtomic", () => {
     const current = concurrent(
       new Transform(before.doc).delete(pos, pos + before.doc.nodeAt(pos)!.nodeSize),
     )
-    expect(applyUpdatesAtomic(updatesFrom(tr), current, options)).toMatchObject({ ok: false })
+    expect(applyUpdatesAtomically(updatesFrom(tr), current, options)).toMatchObject({ ok: false })
   })
 
   it("does not return a partially applied document when a changed attribute is invalid", () => {
@@ -263,7 +266,7 @@ describe("applyUpdatesAtomic", () => {
       attr: "tags",
       value: "not an array",
     })
-    expect(applyUpdatesAtomic([mark, update], before, options)).toEqual({
+    expect(applyUpdatesAtomically([mark, update], before, options)).toEqual({
       ok: false,
       reason: "paragraph: tags must be an array",
     })
@@ -278,7 +281,7 @@ describe("applyUpdatesAtomic", () => {
       value: { id: "abc" },
     })
     const sectionAttrs = ark({ owner: { id: "string", label: "string = ''" } })
-    const result = applyUpdatesAtomic([update], before, {
+    const result = applyUpdatesAtomically([update], before, {
       attributeSchema: (type) => (type.name === "section" ? sectionAttrs : undefined),
     })
     expect(result).toMatchObject({
@@ -297,7 +300,7 @@ describe("applyUpdatesAtomic", () => {
       },
       slice: { content: [{ type: "note", content: [{ type: "divider" }] }] },
     })
-    expect(applyUpdatesAtomic([update], before, options)).toMatchObject({
+    expect(applyUpdatesAtomically([update], before, options)).toMatchObject({
       ok: false,
       reason: expect.stringContaining("Invalid content for node note"),
     })
@@ -313,7 +316,7 @@ describe("applyUpdatesAtomic", () => {
     const [, updates] = generateUpdates(tr, legacy.idList, idGen, () => ({}), {
       captureTargets: true,
     })
-    expect(applyUpdatesAtomic(updates, legacy, options)).toMatchObject({
+    expect(applyUpdatesAtomically(updates, legacy, options)).toMatchObject({
       ok: false,
       reason: expect.stringContaining("highlight: color must be a string"),
     })
@@ -329,7 +332,7 @@ describe("applyUpdatesAtomic", () => {
     const [, updates] = generateUpdates(tr, legacy.idList, idGen, () => ({}), {
       captureTargets: true,
     })
-    const result = applyUpdatesAtomic(updates, legacy, options)
+    const result = applyUpdatesAtomically(updates, legacy, options)
     expect(result.ok && result.doc.nodeAt(from)?.marks).toEqual([highlight])
   })
 })

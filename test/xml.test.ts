@@ -341,17 +341,17 @@ describe("Xml.edit", () => {
         }),
       ),
     ).toContain("heading: level")
-    expect(contracted.applyUpdatesAtomic([update(5)], before)).toMatchObject({
+    expect(contracted.applyUpdatesAtomically([update(5)], before)).toMatchObject({
       ok: false,
       reason: expect.stringContaining("heading: level"),
     })
-    const result = contracted.applyUpdatesAtomic([update(3)], before)
+    const result = contracted.applyUpdatesAtomically([update(3)], before)
     expect(result.ok && result.doc.nodeAt(pos)?.attrs.level).toBe(3)
   })
 
   it("refuses replay against a different schema", () => {
     const foreignDoc = new Schema(schema.spec).nodeFromJSON(doc.toJSON())
-    expect(refused(() => xml.applyUpdatesAtomic([], { doc: foreignDoc, idList }))).toContain(
+    expect(refused(() => xml.applyUpdatesAtomically([], { doc: foreignDoc, idList }))).toContain(
       "document schema",
     )
   })

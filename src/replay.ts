@@ -13,6 +13,7 @@ import {
   Transform,
 } from "prosemirror-transform"
 
+import { deepEqual } from "./attrs"
 import { Refusal } from "./refusal"
 import type { ReplaceAroundRange, ReplaceRange, TargetIds, Update } from "./updates"
 
@@ -243,7 +244,7 @@ type ReplayResult<U extends Update> =
   | { ok: false; update: U; reason: string }
   | { ok: false; update?: undefined; reason: string }
 
-export function applyUpdatesAtomic<U extends Update>(
+export function applyUpdatesAtomically<U extends Update>(
   updates: readonly U[],
   before: Snapshot,
   options: ReplayOptions<U> & { attributeSchema: AttributeSchema },
@@ -319,6 +320,14 @@ function attrError(
   attrs: Attrs,
   schema: AttributeSchema,
 ): string | undefined {
-  const result = schema(type)?.out(attrs)
-  return result instanceof ark.errors ? `${type.name}: ${result.summary}` : undefined
+  const validator = schema(type)
+  if (!validator) return undefined
+  const output = validator.out(attrs)
+  if (output instanceof ark.errors) return `${type.name}: ${output.summary}`
+  const result = validator.pipe(ark.object)(attrs)
+  if (result instanceof ark.errors) return `${type.name}: ${result.summary}`
+  if (!deepEqual({ ...attrs }, { ...attrs, ...result })) {
+    return `${type.name}: validation would change stored attributes`
+  }
+  return undefined
 }

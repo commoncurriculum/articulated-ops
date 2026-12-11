@@ -4,7 +4,7 @@ export { blockIds, locateBlock, type Located } from "./ids"
 export { Refusal } from "./refusal"
 export {
   applyReplaceRange,
-  applyUpdatesAtomic,
+  applyUpdatesAtomically,
   captureTargetIds,
   findReplaceRange,
   replayUpdates,

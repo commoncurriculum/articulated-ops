@@ -15,7 +15,7 @@ import { own } from "../attrs"
 import { locateBlock, type Located } from "../ids"
 import { isBlockType, kindOf } from "../kind"
 import { Refusal } from "../refusal"
-import { applyUpdatesAtomic } from "../replay"
+import { applyUpdatesAtomically } from "../replay"
 import type { Keep, Rewrite } from "../rewrite"
 import { textBlocksIn } from "../text"
 import type { Update } from "../updates"
@@ -77,7 +77,7 @@ export class Xml {
     return applyXmlEdit(this, this.contracts, doc, idList, parsed)
   }
 
-  applyUpdatesAtomic<U extends Update>(
+  applyUpdatesAtomically<U extends Update>(
     updates: readonly U[],
     before: { doc: PMNode; idList: IdList },
     options: {
@@ -87,7 +87,7 @@ export class Xml {
     if (before.doc.type.schema !== this.schema) {
       throw new Refusal("the document schema does not match the XML schema")
     }
-    return applyUpdatesAtomic(updates, before, {
+    return applyUpdatesAtomically(updates, before, {
       ...options,
       attributeSchema: (type) => this.contracts.get(type)?.validate,
     })
