@@ -25,7 +25,6 @@ const SliceJSONSchema = ark({
 export const ReplaceRangeSchema = ark.or(
   {
     type: "'insert'",
-    "before?": "true",
     /** null for the start (resp. end) of the list. */
     anchorId: ElementIdSchema.or("null"),
     newId: ElementIdSchema,
@@ -72,6 +71,7 @@ export const UpdateSchema = ark
     {
       type: "'replace'",
       range: ReplaceRangeSchema,
+      "intent?": "'before' | 'retype'",
       "slice?": SliceJSONSchema.or("undefined"),
       "structure?": "boolean | undefined",
     },
@@ -87,6 +87,7 @@ export const UpdateSchema = ark
      */
     {
       type: "'replaceAround'",
+      "intent?": "'retype'",
       leftRange: ReplaceAroundRangeSchema,
       rightRange: ReplaceAroundRangeSchema,
       "slice?": SliceJSONSchema.or("undefined"),

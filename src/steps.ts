@@ -7,7 +7,7 @@ import { locateBlock, type Located } from "./ids"
 import { Refusal } from "./refusal"
 
 export class EditTransform extends Transform {
-  insertBefore: Step | undefined
+  readonly intent = new Map<Step, "before" | "retype">()
   readonly matches: { from: number; to: number }[] = []
 }
 

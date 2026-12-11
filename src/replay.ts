@@ -134,12 +134,12 @@ function applyOne<U extends Update>(
       const resolve = (range: ReplaceAroundRange, direction: Direction) =>
         replaceRange(range, direction, ids, tr.doc, strict, options.requireAnchor)
       const apply = (step: ReplaceStep | ReplaceAroundStep) => {
-        if (strict) checkManagedAttrs(tr.doc, step, options.allowInitialAttribute)
+        if (strict)
+          checkManagedAttrs(tr.doc, step, update.intent === "retype", options.allowInitialAttribute)
         return allowed && applyStep(tr, step, strict)
       }
       if (update.type === "replace") {
-        const direction =
-          update.range.type === "insert" && update.range.before ? "backwards" : "forwards"
+        const direction = update.intent === "before" ? "backwards" : "forwards"
         const [from, to] = resolve(update.range, direction)
         const applied = apply(new ReplaceStep(from, to, slice, update.structure))
         return applyReplaceRange(update.range, from, to, slice.size, direction, applied, ids)

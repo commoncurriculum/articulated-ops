@@ -74,7 +74,7 @@ export function edit(doc: PMNode, idList: IdList, op: Op): Transform {
       )
     case "insert":
       insertOp(doc, idList, tr, op)
-      if (op.at === "before") tr.insertBefore = tr.steps[0]
+      if (op.at === "before") tr.intent.set(tr.steps[0]!, "before")
       break
     case "delete":
       deleteOp(doc, idList, tr, op)
@@ -137,7 +137,7 @@ function markOp(
 }
 
 export function setBlocks<A>(
-  tr: Transform,
+  tr: EditTransform,
   idList: IdList,
   blocks: readonly SetBlock<A>[],
   attrsFor: (attrs: A, type: NodeType, base: Attrs, retype: boolean) => Attrs,
@@ -278,7 +278,7 @@ function placement(
 }
 
 /** Checked first in the doc as earlier steps left it, as `setNodeMarkup` throws past them. */
-function setType(tr: Transform, pos: number, type: NodeType, attrs: Attrs, id: string): void {
+function setType(tr: EditTransform, pos: number, type: NodeType, attrs: Attrs, id: string): void {
   const mapped = tr.mapping.map(pos, 1)
   const $pos = tr.doc.resolve(mapped)
   const node = $pos.nodeAfter!
@@ -289,6 +289,7 @@ function setType(tr: Transform, pos: number, type: NodeType, attrs: Attrs, id: s
     throw new Refusal(`${id} can't become a <${type.name}>, which can't hold its content`)
   }
   tr.setNodeMarkup(mapped, type, attrs)
+  tr.intent.set(tr.steps.at(-1)!, "retype")
 }
 
 function keptAttrs(node: PMNode, type: NodeType): Record<string, unknown> {

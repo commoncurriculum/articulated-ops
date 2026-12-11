@@ -1,29 +1,28 @@
 import type { Node } from "prosemirror-model"
-import { ReplaceAroundStep, type ReplaceStep } from "prosemirror-transform"
+import type { ReplaceAroundStep, ReplaceStep } from "prosemirror-transform"
 
 import { deepEqual } from "./attrs"
 import { Refusal } from "./refusal"
 
 export type AllowInitialAttribute = (node: Node, name: string) => boolean
 
-/** setNodeMarkup replaces a leaf or wraps the old node's entire content in a new opening and closing token. */
-function retypedNode(doc: Node, step: ReplaceStep | ReplaceAroundStep): Node | null {
-  const { from, to, slice } = step
-  if (from === to || slice.openStart || slice.openEnd || slice.content.childCount !== 1) return null
-  const original = doc.nodeAt(from)
-  if (!original || from + original.nodeSize !== to) return null
-  if (step instanceof ReplaceAroundStep) {
-    return step.gapFrom === from + 1 && step.gapTo === to - 1 && step.insert === 1 ? original : null
-  }
-  return original.isLeaf && slice.content.firstChild?.isLeaf ? original : null
-}
-
 export function checkManagedAttrs(
   doc: Node,
   step: ReplaceStep | ReplaceAroundStep,
+  retype: boolean,
   allowInitial?: AllowInitialAttribute,
 ) {
-  const original = retypedNode(doc, step)
+  const original = retype ? doc.nodeAt(step.from) : null
+  if (
+    retype &&
+    (!original ||
+      step.from + original.nodeSize !== step.to ||
+      step.slice.content.childCount !== 1 ||
+      step.slice.openStart ||
+      step.slice.openEnd)
+  ) {
+    throw new Refusal("A retype must replace one block")
+  }
   step.slice.content.descendants((node, pos) => {
     if (pos < step.slice.openStart) return
     for (const name of node.type.spec.managedBlockAttrs ?? []) {

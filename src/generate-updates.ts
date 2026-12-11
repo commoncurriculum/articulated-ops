@@ -51,22 +51,21 @@ export function generateUpdates<M extends object>(
     if (step instanceof ReplaceStep && step.from === step.to && step.slice.size === 0) continue
     const doc = tr.docs[i]!
     const fields = metadata(step, doc)
+    const intent = captureTargets && tr instanceof EditTransform ? tr.intent.get(step) : undefined
 
     if (step instanceof ReplaceStep) {
-      const before = captureTargets && tr instanceof EditTransform && tr.insertBefore === step
       const [newIdList, range] = generateReplaceRange(
         step.from,
         step.to,
         step.slice.size,
-        before ? "backwards" : "forwards",
+        intent === "before" ? "backwards" : "forwards",
         idList,
         idGen,
       )
-      if (before && range.type === "insert") range.before = true
       updates.push({
         ...fields,
         type: "replace",
-
+        ...(intent && { intent }),
         range: captureTargets ? captureReplacement(range, doc, idList, step.from, step.to) : range,
         slice: sliceJSON(step.slice),
         // @ts-expect-error structure is missing from types
@@ -94,6 +93,7 @@ export function generateUpdates<M extends object>(
       updates.push({
         ...fields,
         type: "replaceAround",
+        ...(intent === "retype" && { intent }),
         leftRange: captureTargets
           ? captureReplacement(leftRange, doc, idList, step.from, step.gapFrom)
           : leftRange,

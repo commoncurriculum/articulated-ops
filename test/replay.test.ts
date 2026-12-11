@@ -291,6 +291,8 @@ describe("managed attributes", () => {
       container: { content: "block*" },
       paragraph: owned,
       heading: owned,
+      divider: { ...owned, content: "" },
+      stamp: { ...owned, content: "" },
       text: {},
     },
   })
@@ -302,6 +304,7 @@ describe("managed attributes", () => {
   const doc = local.node("doc", null, [
     local.node("container", null, [
       local.node("paragraph", { owner: "existing" }, local.text("abc")),
+      local.node("divider", { owner: "existing" }),
     ]),
   ])
   const idList = IdList.new().insertAfter(null, { bunchId: "base", counter: 0 }, doc.content.size)
@@ -317,7 +320,7 @@ describe("managed attributes", () => {
   it("allows host initialization and rejects forged initial values", () => {
     const updates = batch({ op: "insert", at: "after", id, content: "<paragraph>new</paragraph>" })
     const result = applyUpdatesAtomic(updates, { doc, idList }, policy)
-    expect(result.ok && result.doc.firstChild?.lastChild?.attrs.owner).toBe("host")
+    expect(result.ok && result.doc.firstChild?.child(1).attrs.owner).toBe("host")
     expect(
       applyUpdatesAtomic(
         updates,
@@ -325,6 +328,22 @@ describe("managed attributes", () => {
         { ...policy, allowInitialAttribute: () => false },
       ).ok,
     ).toBe(false)
+  })
+  it("distinguishes retyping a leaf from initializing its replacement", () => {
+    const [divider] = idsOf(doc, idList, "divider", reader)
+    const [container] = idsOf(doc, idList, "container", reader)
+    const retyped = batch({ op: "set", ids: [divider], type: "stamp" })
+    const replaced = batch({
+      op: "rewrite",
+      content: `<container id="${container}"><keep id="${id}"/><stamp/></container>`,
+    })
+    for (const [updates, owner] of [
+      [retyped, "existing"],
+      [replaced, "host"],
+    ] as const) {
+      const result = applyUpdatesAtomic(updates, { doc, idList }, policy)
+      expect(result.ok && result.doc.firstChild?.lastChild?.attrs.owner).toBe(owner)
+    }
   })
   it("preserves a nested block's owner through a retype without a host id", () => {
     const updates = batch({ op: "set", ids: [id], type: "heading" })
