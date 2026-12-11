@@ -69,4 +69,20 @@ describe("applyUpdatesAtomic", () => {
     })
     expect(before.doc.nodeAt(from)?.marks).toEqual([])
   })
+
+  it("rejects a deserialized slice with invalid nested content", () => {
+    const update = UpdateSchema.assert({
+      type: "replace",
+      range: {
+        type: "insert",
+        anchorId: before.idList.at(from - 2),
+        newId: { bunchId: "insert", counter: 0 },
+      },
+      slice: { content: [{ type: "note", content: [{ type: "divider" }] }] },
+    })
+    expect(applyUpdatesAtomic([update], before, options)).toMatchObject({
+      ok: false,
+      reason: expect.stringContaining("Invalid content for node note"),
+    })
+  })
 })

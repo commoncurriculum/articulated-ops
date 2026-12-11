@@ -255,6 +255,13 @@ export function applyUpdatesAtomic<U extends Update>(
     }
   }
   const after = { doc: tr.doc, idList }
+  if (before.doc !== after.doc) {
+    try {
+      after.doc.check()
+    } catch (error) {
+      return { ok: false, reason: error instanceof Error ? error.message : String(error) }
+    }
+  }
   const error = changedAttrError(before, after, options.attributeSchema)
   return error === undefined ? { ok: true, ...after } : { ok: false, reason: error }
 }
