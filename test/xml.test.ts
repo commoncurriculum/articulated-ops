@@ -313,6 +313,44 @@ describe("whitespace and round-tripping", () => {
 })
 
 describe("Xml.edit", () => {
+  it("decodes a replacement in the block that matched a container search", () => {
+    const code = schema.nodes.code.create(null, schema.text("original"))
+    const { doc, idList } = docWithIds(section("Card", code, paragraph(text("ordinary prose"))))
+    const tr = xml.edit(doc, idList, {
+      op: "replace",
+      in: "base:0",
+      find: "original",
+      content: "&lt;bold>",
+    })
+    expect(tr.doc.firstChild!.child(1).textContent).toBe("<bold>")
+  })
+
+  it("validates inherited attributes when retyping a block", () => {
+    const schema = new Schema({
+      nodes: {
+        doc: { content: "block+" },
+        paragraph: { group: "block", attrs: { theme: { default: "legacy" } } },
+        heading: { group: "block", attrs: { theme: { default: "current" } } },
+        text: {},
+      },
+    })
+    const doc = schema.nodes.doc.create(null, schema.nodes.paragraph.create())
+    const idList = IdList.new().insertAfter(
+      null,
+      { bunchId: "theme", counter: 0 },
+      doc.content.size,
+    )
+    const xml = new Xml({
+      schema,
+      attrSchemas: { paragraph: ark({ theme: "string" }), heading: ark({ theme: "'current'" }) },
+    })
+    const edit = { op: "set", ids: ["theme:0"], type: "heading" }
+
+    expect(refused(() => xml.edit(doc, idList, edit))).toContain("heading: theme")
+    const tr = xml.edit(doc, idList, { ...edit, attrs: [{ name: "theme", value: "current" }] })
+    expect(tr.doc.firstChild!.toJSON()).toEqual({ type: "heading", attrs: { theme: "current" } })
+  })
+
   it("decodes the XML edit and applies it to the named block", () => {
     const [id] = idsOf(doc, idList, "paragraph")
     const tr = xml.edit(doc, idList, {

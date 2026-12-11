@@ -3,8 +3,6 @@ import type { IdList } from "articulated"
 import type { Node as PMNode, Schema } from "prosemirror-model"
 
 import type { Op } from "../edit"
-import { locateBlock } from "../ids"
-import { trimXmlWhitespace } from "./escape"
 import type { Xml } from "./read"
 
 const PositiveInt = ark("number.integer >= 1")
@@ -84,43 +82,20 @@ export function xmlEditSchema(schema: Schema) {
 export type XmlEdit = ReturnType<typeof xmlEditSchema>["inferIn"]
 type ParsedXmlEdit = ReturnType<typeof xmlEditSchema>["infer"]
 
-export function toOp(xml: Xml, doc: PMNode, idList: IdList, input: ParsedXmlEdit): Op {
+export function toOp(
+  xml: Xml,
+  doc: PMNode,
+  idList: IdList,
+  input: Exclude<ParsedXmlEdit, { op: "replace" | "set" }>,
+): Op {
   const { op } = input
   switch (op) {
-    case "replace": {
-      const { in: within, find, content, nth } = input
-      const { node } = locateBlock(doc, idList, within)
-      if (find === undefined) {
-        return {
-          op,
-          in: within,
-          content: xml.inline(
-            node.type.whitespace === "pre" ? content : trimXmlWhitespace(content),
-            node,
-          ),
-        }
-      }
-      const inline = xml.inline(content, node)
-      return { op, in: within, find: xml.find(find), nth, content: inline }
-    }
     case "mark": {
       const { in: within, find, action, mark, attrs = [], nth } = input
       const found = { op, in: within, find: xml.find(find), nth } as const
       return action === "remove"
         ? { ...found, action, type: mark }
         : { ...found, action, mark: xml.mark(mark, attrs) }
-    }
-    case "set": {
-      const { ids, type, attrs = [] } = input
-      return {
-        op,
-        blocks: ids.map((id) => {
-          const { node } = locateBlock(doc, idList, id)
-          const target = type ?? node.type
-          const base = target === node.type ? node.attrs : undefined
-          return { id, type, attrs: xml.attributes(attrs, target, base) }
-        }),
-      }
     }
     case "insert": {
       const { at, id, content } = input

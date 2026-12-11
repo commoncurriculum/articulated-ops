@@ -9,10 +9,10 @@ import {
   type NodeType,
   type Schema,
 } from "prosemirror-model"
-import type { Transform } from "prosemirror-transform"
+import { Transform } from "prosemirror-transform"
 
 import { own } from "../attrs"
-import { edit } from "../edit"
+import { edit, replaceText, setBlocks } from "../edit"
 import { locateBlock, type Located } from "../ids"
 import { kindOf } from "../kind"
 import { Refusal } from "../refusal"
@@ -28,6 +28,7 @@ import {
   readRewriteAttrs,
 } from "./attributes"
 import { toOp, xmlEditSchema } from "./edit"
+import { trimXmlWhitespace } from "./escape"
 import {
   childElements,
   createNode,
@@ -71,6 +72,33 @@ export class Xml {
   edit(doc: PMNode, idList: IdList, input: unknown): Transform {
     const parsed = this.parseEdit(input)
     if (parsed instanceof ark.errors) throw new Refusal(parsed.summary)
+    if (parsed.op === "replace") {
+      const { find, content } = parsed
+      return replaceText(
+        new Transform(doc),
+        idList,
+        { ...parsed, find: find === undefined ? undefined : this.find(find) },
+        (node) =>
+          this.inline(
+            find === undefined && node.type.whitespace !== "pre"
+              ? trimXmlWhitespace(content)
+              : content,
+            node,
+          ),
+      )
+    }
+    if (parsed.op === "set") {
+      const { ids, type, attrs = [] } = parsed
+      return setBlocks(
+        new Transform(doc),
+        idList,
+        ids.map((id) => ({ id, type, attrs })),
+        (entries, target, base, retype) =>
+          retype
+            ? readCompleteAttrs(entries, target, this.contracts, base)
+            : readAttributes(entries, target, this.contracts, base),
+      )
+    }
     return edit(doc, idList, toOp(this, doc, idList, parsed))
   }
 
