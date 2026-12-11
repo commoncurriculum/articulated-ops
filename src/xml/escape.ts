@@ -34,3 +34,10 @@ const TRAILING_SPACE = /(?<![ \t\r\n])[ \t\r\n]*$/
 export function edgeSpace(text: string, atEnd: boolean): string {
   return (atEnd ? TRAILING_SPACE : LEADING_SPACE).exec(text)![0]
 }
+
+export function trimXmlWhitespace(source: string): string {
+  return source.slice(
+    edgeSpace(source, false).length,
+    source.length - edgeSpace(source, true).length,
+  )
+}
