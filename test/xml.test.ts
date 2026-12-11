@@ -1,11 +1,21 @@
+import { type as ark } from "arktype"
 import { IdList } from "articulated"
 import { Schema } from "prosemirror-model"
 import { describe, expect, it } from "vitest"
-import * as z from "zod"
 
 import { edit, locateBlock } from "../src"
 import { blockToXml, toXml, Xml } from "../src/xml"
-import { docWithIds, idsOf, paragraph, refused, schema, section, text, xml } from "./support"
+import {
+  attrSchemas,
+  docWithIds,
+  idsOf,
+  paragraph,
+  refused,
+  schema,
+  section,
+  text,
+  xml,
+} from "./support"
 
 const mention = schema.nodes.mention.create({ name: "Ada" })
 const { doc, idList } = docWithIds(
@@ -25,22 +35,22 @@ const { doc, idList } = docWithIds(
   ]),
 )
 
-describe("Xml.write / toXml", () => {
+describe("Xml.write", () => {
   it("writes each block with its id, attrs that aren't defaults, and marks around text", () => {
-    expect(xml.write(doc, idList)).toBe(
-      [
-        "<doc>",
-        `  <section id="base:0" color="red" owner='{"id":"o1","since":3}'>`,
-        '    <title id="base:1">Warm-up</title>',
-        `    <paragraph id="base:10" tags='["a","b"]'>Tom &amp; <mention name="Ada"/> &lt;say> <bold><highlight color="blue">hi</highlight></bold></paragraph>`,
-        '    <note id="base:28">',
-        '      <paragraph id="base:29">Inside.</paragraph>',
-        "    </note>",
-        '    <divider id="base:39"/>',
-        "  </section>",
-        "</doc>",
-      ].join("\n"),
-    )
+    const expected = [
+      "<doc>",
+      `  <section id="base:0" color="red" owner='{"id":"o1","since":3}'>`,
+      '    <title id="base:1">Warm-up</title>',
+      `    <paragraph id="base:10" tags='["a","b"]'>Tom &amp; <mention name="Ada"/> &lt;say> <bold><highlight color="blue">hi</highlight></bold></paragraph>`,
+      '    <note id="base:28">',
+      '      <paragraph id="base:29">Inside.</paragraph>',
+      "    </note>",
+      '    <divider id="base:39"/>',
+      "  </section>",
+      "</doc>",
+    ].join("\n")
+    expect(xml.write(doc, idList)).toBe(expected)
+    expect(toXml(doc, idList)).toBe(expected)
   })
 
   it("writes string attrs verbatim without double-quoting JSON-like text", () => {
@@ -87,7 +97,8 @@ describe("Xml.write / toXml", () => {
         text: {},
       },
     })
-    expect(toXml(emptySchema.nodes.doc.create(), IdList.new())).toBe("<doc></doc>")
+    const emptyXml = new Xml({ schema: emptySchema })
+    expect(emptyXml.write(emptySchema.nodes.doc.create(), IdList.new())).toBe("<doc></doc>")
 
     const oneEmpty = emptySchema.nodes.doc.create(null, emptySchema.nodes.box.create())
     const oneEmptyIds = IdList.new().insertAfter(
@@ -95,10 +106,10 @@ describe("Xml.write / toXml", () => {
       { bunchId: "e", counter: 0 },
       oneEmpty.content.size,
     )
-    expect(toXml(oneEmpty, oneEmptyIds)).toBe('<doc>\n  <box id="e:0"></box>\n</doc>')
+    expect(emptyXml.write(oneEmpty, oneEmptyIds)).toBe('<doc>\n  <box id="e:0"></box>\n</doc>')
   })
 
-  it("writes a single block subtree via writeBlock and blockToXml", () => {
+  it("writes a single block subtree via writeBlock", () => {
     const [noteId] = idsOf(doc, idList, "note")
     const located = locateBlock(doc, idList, noteId!)
     const noteXml = [
@@ -110,18 +121,21 @@ describe("Xml.write / toXml", () => {
     expect(blockToXml(located, idList)).toBe(noteXml)
   })
 
-  it("throws when a text-format attr holds a non-string value", () => {
+  it("writes non-string runtime attrs and non-default nulls as JSON via standalone toXml", () => {
     const custom = new Schema({
       nodes: {
         doc: { content: "box+" },
-        box: { content: "text*", attrs: { meta: { default: null } } },
+        box: { content: "text*", attrs: { meta: { default: null }, caption: { default: "" } } },
         text: {},
       },
     })
-    const one = custom.nodes.doc.create(null, custom.nodes.box.create({ meta: { a: 1 } }))
+    const one = custom.nodes.doc.create(
+      null,
+      custom.nodes.box.create({ meta: { a: 1 }, caption: null }),
+    )
     const ids = IdList.new().insertAfter(null, { bunchId: "m", counter: 0 }, one.content.size)
-    expect(() => toXml(one, ids)).toThrow(
-      '<box>.meta is not a string (object); declare it as "json" in attrFormats',
+    expect(toXml(one, ids)).toBe(
+      `<doc>\n  <box id="m:0" caption="null" meta='{"a":1}'></box>\n</doc>`,
     )
   })
 
@@ -192,7 +206,10 @@ describe("whitespace and round-tripping", () => {
       },
       marks: { bold: {}, highlight: {} },
     })
-    const preXml = new Xml({ schema: pre })
+    const preXml = new Xml({
+      schema: pre,
+      attrSchemas: { mention: ark({ name: "string" }) },
+    })
     const b = pre.marks.bold.create()
     const h = pre.marks.highlight.create()
     const one = pre.nodes.doc.create(null, [
@@ -497,12 +514,14 @@ describe("find, rewrite, splitInto, mark, and refusals", () => {
     expect(refused(() => xml.mark("link"))).toBe('<link> needs the attribute "href"')
     expect(refused(() => xml.mark("paragraph"))).toBe("<paragraph> is not a mark")
 
-    const looseXml = new Xml({
+    const numericLinkXml = new Xml({
       schema,
-      attrSchemas: { link: z.object({ href: z.union([z.string(), z.number()]) }) },
-      attrFormats: { link: { href: "json" } },
+      attrSchemas: {
+        ...attrSchemas,
+        link: ark({ href: "number", title: "string | null = null" }),
+      },
     })
-    expect(refused(() => looseXml.mark("link", [{ name: "href", value: "5" }]))).toBe(
+    expect(refused(() => numericLinkXml.mark("link", [{ name: "href", value: "5" }]))).toBe(
       "<link> href can't be 5",
     )
   })

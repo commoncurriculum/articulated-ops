@@ -19,10 +19,7 @@ try {
 }
 ```
 
-The package ships TypeScript source with zero runtime dependencies, so the app's bundler compiles
-it. ProseMirror and articulated are peer dependencies: the app's own copies are used, so nodes and
-steps stay one type. `Xml` can check attrs with zod objects, or anything with a `shape` of
-`safeParse` fields, without depending on zod.
+ProseMirror and articulated are peer dependencies so nodes and steps stay one runtime type.
 
 Ops: `replace`, `mark`, `set`, `insert`, `delete`, `split`, `join`, `rewrite`. Their shapes are
 the `Op` type in `src/edit.ts`. Retyping a block with `set` replaces its opening, so the block
@@ -32,17 +29,19 @@ containers. `rewrite` diffs inline words and marks in place, and keeps unchanged
 
 ## XML
 
-`articulated-ops/xml` provides `Xml` (plus standalone `toXml` and `blockToXml`) to serialize a
-document or block as XML and read back blocks, inline content, rewrites, `split` targets
-(`splitInto`), marks, and finds using a built-in strict XML 1.0 fragment parser (no `DOMParser` or
-external XML parser required).
+`articulated-ops/xml` provides `Xml` to serialize a document or block as XML and read back blocks,
+inline content, rewrites, `split` targets (`splitInto`), marks, and finds using a built-in strict
+XML 1.0 fragment parser.
 
 Each element is named by its node type, each block carries its `ElementId` as `id` (so a block
 schema's own `id` attr is omitted from XML and given for new blocks via `newBlockAttrs`), and
-attrs left at their default are omitted. Every attr uses one wire format (`"text"` verbatim or
-`"json"` via `JSON.stringify`/`JSON.parse`), inferred from its ProseMirror `default` or `validate`
-where clear and declared via `attrFormats` where ambiguous (such as `default: null` holding objects
-or numbers).
+attrs left at their default are omitted.
+
+Every node and mark with visible attributes requires an entry in `attrSchemas` implementing
+Standard Schema with JSON Schema support (`StandardSchemaV1 & StandardJSONSchemaV1`, such as a
+`z.object(...)` in Zod v4 or `type(...)` in ArkType). `new Xml(...)` compiles each schema via
+ArkType's `fromJsonSchema` upfront and derives each attribute's XML wire format (`"text"` verbatim
+or `"json"` via JSON parsing). Standalone `toXml` and `blockToXml` are also exported.
 
 Whitespace inside `whitespace: "pre"` blocks and single-line text (`<paragraph>  </paragraph>`) is
 kept verbatim. In non-`pre` blocks, raw pretty-print newlines at the block's edges (and spaces
@@ -52,7 +51,7 @@ stay lossless.
 ```ts
 import { Xml } from "articulated-ops/xml"
 
-const xml = new Xml({ schema, attrSchemas, attrFormats, newBlockAttrs })
+const xml = new Xml({ schema, attrSchemas, newBlockAttrs })
 xml.write(doc, idList)
 edit(doc, idList, {
   op: "insert",

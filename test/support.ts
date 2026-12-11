@@ -1,7 +1,7 @@
+import { type as ark } from "arktype"
 import { IdList } from "articulated"
 import { type Node as PMNode, Schema } from "prosemirror-model"
 import type { Transform } from "prosemirror-transform"
-import * as z from "zod"
 
 import { edit, type Op, Refusal } from "../src"
 import { Xml } from "../src/xml"
@@ -45,14 +45,24 @@ export const schema = new Schema({
   },
 })
 
-export const OwnerSchema = z.object({
-  owner: z.object({ id: z.string(), since: z.number().optional() }).nullable().default(null),
-})
+export const attrSchemas = {
+  section: ark({
+    color: "string | null = null",
+    owner: ark({ id: "string", "since?": "number" }).or("null").default(null),
+  }),
+  title: ark({ level: "number.integer" }),
+  paragraph: ark({ tags: "string[]" }),
+  heading: ark({ level: "number.integer" }),
+  stamp: ark({ serial: "string" }),
+  mention: ark({ id: "string | null", name: "string" }),
+  highlight: ark({ color: "string" }),
+  comment: ark({ id: "string" }),
+  link: ark({ href: "string", title: "string | null = null" }),
+}
 
 export const xml = new Xml({
   schema,
-  attrSchemas: { section: OwnerSchema },
-  attrFormats: { section: { owner: "json" } },
+  attrSchemas,
   newBlockAttrs: (type) =>
     type.name === "section" ? { id: "new" } : type.name === "stamp" ? { serial: "fresh" } : {},
 })
@@ -91,8 +101,8 @@ export function lessonDoc() {
 }
 
 /** The ids `xml.write` shows for each element named `tag`, in order. */
-export function idsOf(doc: PMNode, idList: IdList, tag: string): string[] {
-  return [...xml.write(doc, idList).matchAll(new RegExp(`<${tag} id="([^"]+)"`, "g"))].map(
+export function idsOf(doc: PMNode, idList: IdList, tag: string, reader = xml): string[] {
+  return [...reader.write(doc, idList).matchAll(new RegExp(`<${tag} id="([^"]+)"`, "g"))].map(
     (m) => m[1],
   )
 }

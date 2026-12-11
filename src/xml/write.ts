@@ -3,52 +3,42 @@ import type { Mark, Node as PMNode } from "prosemirror-model"
 
 import { formatElementId, type Located } from "../ids"
 import { kindOf } from "../kind"
-import { type AttrFormats, attributesXml, ID_ATTRIBUTE } from "./attributes"
+import { attributesXml, ID_ATTRIBUTE } from "./attributes"
 import { edgeSpace, xmlAttribute, xmlText } from "./escape"
 
 /**
  * The doc as XML: one element per node, named by its type, with marks around its text, each
  * block's `id` its ElementId, and attrs written only where they differ from their default.
  */
-export function toXml(doc: PMNode, idList: IdList, attrFormats: AttrFormats = {}): string {
+export function toXml(doc: PMNode, idList: IdList): string {
   if (doc.childCount === 0) return `<${doc.type.name}></${doc.type.name}>`
   const blocks: string[] = []
-  doc.forEach((node, offset) => blocks.push(blockXml(node, offset, idList, "  ", attrFormats)))
+  doc.forEach((node, offset) => blocks.push(blockXml(node, offset, idList, "  ")))
   return `<${doc.type.name}>\n${blocks.join("\n")}\n</${doc.type.name}>`
 }
 
 /** One block (and its descendants) as XML, with each block's real ElementId. */
-export function blockToXml(
-  { node, pos }: Located,
-  idList: IdList,
-  attrFormats: AttrFormats = {},
-): string {
-  return blockXml(node, pos, idList, "", attrFormats)
+export function blockToXml({ node, pos }: Located, idList: IdList): string {
+  return blockXml(node, pos, idList, "")
 }
 
-function blockXml(
-  node: PMNode,
-  pos: number,
-  idList: IdList,
-  indent: string,
-  attrFormats: AttrFormats,
-): string {
+function blockXml(node: PMNode, pos: number, idList: IdList, indent: string): string {
   const name = node.type.name
   const id = xmlAttribute(ID_ATTRIBUTE, formatElementId(idList.at(pos)))
-  const open = `${name}${id}${attributesXml(node.attrs, node.type, attrFormats)}`
+  const open = `${name}${id}${attributesXml(node.attrs, node.type)}`
   const kind = kindOf(node.type)
   if (kind === "leaf") return `${indent}<${open}/>`
-  if (kind === "text") return `${indent}<${open}>${inlineXml(node, attrFormats, true)}</${name}>`
+  if (kind === "text") return `${indent}<${open}>${inlineXml(node, true)}</${name}>`
   if (node.childCount === 0) return `${indent}<${open}></${name}>`
 
   const children: string[] = []
   node.forEach((child, offset) =>
-    children.push(blockXml(child, pos + 1 + offset, idList, indent + "  ", attrFormats)),
+    children.push(blockXml(child, pos + 1 + offset, idList, indent + "  ")),
   )
   return `${indent}<${open}>\n${children.join("\n")}\n${indent}</${name}>`
 }
 
-function inlineXml(block: PMNode, attrFormats: AttrFormats, escapeEdges: boolean): string {
+function inlineXml(block: PMNode, escapeEdges: boolean): string {
   const { leadEnd, tailStart } =
     escapeEdges && block.type.whitespace !== "pre"
       ? edgeBounds(block)
@@ -72,16 +62,16 @@ function inlineXml(block: PMNode, attrFormats: AttrFormats, escapeEdges: boolean
     closeTo(common)
     for (let i = common; i < child.marks.length; i++) {
       const mark = child.marks[i]!
-      xml += `<${mark.type.name}${attributesXml(mark.attrs, mark.type, attrFormats)}>`
+      xml += `<${mark.type.name}${attributesXml(mark.attrs, mark.type)}>`
       open.push(mark)
     }
     const name = child.type.name
-    const attrs = `${name}${attributesXml(child.attrs, child.type, attrFormats)}`
+    const attrs = `${name}${attributesXml(child.attrs, child.type)}`
     xml += child.isText
       ? writeText(child.text!, offset, leadEnd, tailStart)
       : child.isLeaf
         ? `<${attrs}/>`
-        : `<${attrs}>${inlineXml(child, attrFormats, false)}</${name}>`
+        : `<${attrs}>${inlineXml(child, false)}</${name}>`
   })
 
   closeTo(0)

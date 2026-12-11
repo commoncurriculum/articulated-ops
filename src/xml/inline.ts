@@ -8,7 +8,7 @@ import {
   type Schema,
 } from "prosemirror-model"
 
-import { completeAttrs, own } from "../attrs"
+import { own } from "../attrs"
 import { Refusal } from "../refusal"
 import { OBJECT_CHARACTER, plainText } from "../text"
 import { edgeSpace } from "./escape"
@@ -16,7 +16,7 @@ import type { XmlAttribute, XmlChild, XmlElementNode } from "./parser"
 
 export interface InlineContext {
   readonly schema: Schema
-  readAttrs(attributes: readonly XmlAttribute[], type: NodeType | MarkType): Attrs
+  readCompleteAttrs(attributes: readonly XmlAttribute[], type: NodeType | MarkType): Attrs
 }
 
 export interface InlineOptions {
@@ -70,9 +70,7 @@ function readInlineRuns(
     }
     const markType = own(ctx.schema.marks, child.name)
     if (markType) {
-      const mark = markType.create(
-        completeAttrs(markType, ctx.readAttrs(child.attributes, markType)),
-      )
+      const mark = markType.create(ctx.readCompleteAttrs(child.attributes, markType))
       const clash = marks.find((outer) => !outer.eq(mark) && excludesEither(outer, mark))
       if (clash) throw new Refusal(`<${child.name}> can't go inside <${clash.type.name}>`)
       const inner = readInlineRuns(ctx, child.children, mark.addToSet(marks))
@@ -88,7 +86,7 @@ function readInlineRuns(
     }
     if (nodeType.isLeaf) refuseLeafContent(child)
     const content = nodeType.isLeaf ? [] : mergeInlineRuns(readInlineRuns(ctx, child.children, []))
-    const attrs = ctx.readAttrs(child.attributes, nodeType)
+    const attrs = ctx.readCompleteAttrs(child.attributes, nodeType)
     runs.push({ raw: false, node: createNode(nodeType, attrs, content, marks) })
   }
   return runs
@@ -113,12 +111,11 @@ export function createNode(
   content: PMNode[],
   marks: readonly Mark[] = [],
 ): PMNode {
-  const complete = completeAttrs(type, attrs)
   const fragment = Fragment.from(content)
   if (!type.validContent(fragment)) {
     throw new Refusal(`<${type.name}> cannot hold that content`)
   }
-  return type.create(complete, fragment, marks)
+  return type.create(attrs, fragment, marks)
 }
 
 /** The child elements of `children`, refusing text between them; `where` says where it would be. */

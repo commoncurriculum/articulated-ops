@@ -1,8 +1,11 @@
-import { type Attrs, type MarkType, NodeType } from "prosemirror-model"
+import type { StandardJSONSchemaV1, StandardSchemaV1 } from "@standard-schema/spec"
+import { fromJsonSchema, type Type, type as ark } from "arktype"
+import { type Attrs, type MarkType, NodeType, type Schema } from "prosemirror-model"
 
 import {
   type AttrSpecs,
   attrSpecs,
+  completeAttrs,
   deepEqual,
   own,
   refuseInvalidAttrs,
@@ -11,28 +14,15 @@ import {
 import { Refusal } from "../refusal"
 import { xmlAttribute } from "./escape"
 
-/** What the reader uses of a zod field, so zod itself isn't needed. */
-export interface AttrField {
-  safeParse(value: unknown):
-    | { success: true; data: unknown }
-    | {
-        success: false
-        error: { issues: readonly { message: string; path: readonly PropertyKey[] }[] }
-      }
-}
-
-type AttributeFields = { readonly [name: string]: AttrField }
-
-export interface AttrSchema {
-  readonly shape: AttributeFields
-}
-
+export type AttrSchema = StandardSchemaV1 & StandardJSONSchemaV1
 export type AttrFormat = "text" | "json"
-export type AttrFormats = { readonly [type: string]: { readonly [attr: string]: AttrFormat } }
 
-type WireFormat =
-  | { readonly format: "text" }
-  | { readonly format: "json"; readonly sample?: unknown }
+export interface AttrContract {
+  readonly schema: AttrSchema
+  readonly formats: { readonly [attr: string]: AttrFormat }
+}
+
+export type AttrContracts = ReadonlyMap<NodeType | MarkType, AttrContract>
 
 export const ID_ATTRIBUTE = "id"
 
@@ -43,48 +33,73 @@ function visibleSpecs(type: NodeType | MarkType): AttrSpecs {
   return Object.fromEntries(Object.entries(specs).filter(([name]) => name !== ID_ATTRIBUTE))
 }
 
-/** What an attribute left out of the XML means: its default. */
-export function visibleDefaults(type: NodeType | MarkType): Record<string, unknown> {
-  const specs = visibleSpecs(type)
+function visibleDefaults(type: NodeType | MarkType): Record<string, unknown> {
   return Object.fromEntries(
-    Object.entries(specs)
+    Object.entries(visibleSpecs(type))
       .filter(([, spec]) => Object.hasOwn(spec, "default"))
       .map(([name, spec]) => [name, spec.default]),
   )
 }
 
-function resolveFormat(
-  type: NodeType | MarkType,
-  name: string,
-  spec: AttrSpecs[string],
-  formats: AttrFormats,
-): WireFormat {
-  const typeFormats = own(formats, type.name)
-  const format = typeFormats && own(typeFormats, name)
-  if (format) return { format }
-  if (Object.hasOwn(spec, "default") && spec.default !== null && spec.default !== undefined) {
-    return typeof spec.default === "string"
-      ? { format: "text" }
-      : { format: "json", sample: spec.default }
+const ARRAY_TYPE = ark("unknown[]")
+const OBJECT_TYPE = ark.object.as<Record<string, unknown>>()
+const TEXT_ATTR_TYPE = ark("string | null | undefined")
+const JSON_VALUE = ark.keywords.string.json.parse
+
+function deriveFormat(prop: Type, owner: string, name: string): AttrFormat {
+  if (prop.equals(ark.never) || prop.equals(ark.undefined)) {
+    throw new Error(`<${owner}>.${name} accepts no XML value (${prop.expression})`)
   }
-  if (typeof spec.validate === "string") {
-    const nonNull = spec.validate.split("|").filter((part) => part !== "null")
-    if (nonNull.length > 0 && nonNull.every((part) => part === "string")) {
-      return { format: "text" }
-    }
-    if (nonNull.length > 0 && !nonNull.includes("string")) {
-      return { format: "json" }
-    }
-  }
-  return { format: "text" }
+  if (!prop.overlaps(ark.string)) return "json"
+  if (prop.extends(TEXT_ATTR_TYPE)) return "text"
+  throw new Error(`<${owner}>.${name} has ambiguous XML type: ${prop.expression}`)
 }
 
-/** Attrs that differ from their default, encoded as verbatim text or JSON per `resolveFormat`. */
-export function attributesXml(
-  attrs: Attrs,
-  type: NodeType | MarkType,
-  formats: AttrFormats = {},
-): string {
+export function compileAttrContracts(
+  schema: Schema,
+  attrSchemas: { readonly [type: string]: AttrSchema },
+): AttrContracts {
+  const contracts = new Map<NodeType | MarkType, AttrContract>()
+  const types: (NodeType | MarkType)[] = [
+    ...Object.values(schema.nodes).filter((node) => node !== schema.topNodeType),
+    ...Object.values(schema.marks),
+  ]
+
+  for (const type of types) {
+    const names = Object.keys(visibleSpecs(type))
+    if (names.length === 0) continue
+
+    const attrSchema = own(attrSchemas, type.name)
+    if (attrSchema === undefined) {
+      throw new Error(`missing attrSchema for <${type.name}> (${names.join(", ")})`)
+    }
+    if (typeof attrSchema?.["~standard"]?.validate !== "function") {
+      throw new Error(`attrSchema for <${type.name}> must implement StandardSchemaV1`)
+    }
+
+    const parsed = fromJsonSchema(attrSchema)
+    const objectType =
+      !parsed.equals(ark.never) && !parsed.extends(ARRAY_TYPE)
+        ? parsed.ifExtends(OBJECT_TYPE)
+        : undefined
+    if (!objectType) {
+      throw new Error(
+        `attrSchema for <${type.name}> must be an object schema (${parsed.expression})`,
+      )
+    }
+
+    const formats: Record<string, AttrFormat> = {}
+    for (const name of names) {
+      formats[name] = deriveFormat(objectType.get(name), type.name, name)
+    }
+    contracts.set(type, { schema: attrSchema, formats })
+  }
+
+  return contracts
+}
+
+/** Attrs that differ from their default, encoded as verbatim text or JSON. */
+export function attributesXml(attrs: Attrs, type: NodeType | MarkType): string {
   const specs = visibleSpecs(type)
   return Object.keys(attrs)
     .sort()
@@ -97,97 +112,134 @@ export function attributesXml(
     })
     .map((name) => {
       const value = attrs[name]
-      if (resolveFormat(type, name, specs[name]!, formats).format === "json") {
-        return xmlAttribute(name, JSON.stringify(value))
-      }
-      if (typeof value !== "string") {
-        throw new Error(
-          `<${type.name}>.${name} is not a string (${typeof value}); declare it as "json" in attrFormats`,
-        )
-      }
-      return xmlAttribute(name, value)
+      return xmlAttribute(name, typeof value === "string" ? value : JSON.stringify(value))
     })
     .join("")
 }
 
-/** Reads XML attributes according to each attr's declared or inferred wire format. */
+function parseAttributes(
+  attributes: Iterable<{ name: string; value: string }>,
+  type: NodeType | MarkType,
+  contracts: AttrContracts,
+): Record<string, unknown> {
+  const specs = visibleSpecs(type)
+  const parsed: Record<string, unknown> = {}
+  const formats = contracts.get(type)?.formats
+
+  for (const { name, value } of attributes) {
+    refuseUnknownAttrs(type, [name], specs)
+    if (formats?.[name] === "json") {
+      const decoded = JSON_VALUE(value)
+      if (decoded instanceof ark.errors) {
+        throw new Refusal(`${type.name} ${name}: ${decoded.summary}`)
+      }
+      parsed[name] = decoded
+    } else {
+      parsed[name] = value
+    }
+  }
+
+  return parsed
+}
+
+function issuePath(issue: StandardSchemaV1.Issue): string[] {
+  return (issue.path ?? []).map((segment) =>
+    String(typeof segment === "object" && segment !== null ? segment.key : segment),
+  )
+}
+
+function formatIssue(type: NodeType | MarkType, issue: StandardSchemaV1.Issue): string {
+  const path = issuePath(issue)
+  return path.length > 0
+    ? `${type.name} ${path.join(".")}: ${issue.message}`
+    : `${type.name}: ${issue.message}`
+}
+
+function validateAttrs(
+  candidate: Record<string, unknown>,
+  type: NodeType | MarkType,
+  contract: AttrContract,
+  onlyKeys?: ReadonlySet<string>,
+): Record<string, unknown> | undefined {
+  const result = contract.schema["~standard"].validate(candidate)
+  if (result instanceof Promise) {
+    throw new Error(`attrSchema for <${type.name}> must validate synchronously`)
+  }
+  if (result.issues) {
+    const issue = onlyKeys
+      ? result.issues.find((entry) => {
+          const first = issuePath(entry)[0]
+          return first === undefined || onlyKeys.has(first)
+        })
+      : result.issues[0]
+    if (!issue) return undefined
+    throw new Refusal(formatIssue(type, issue))
+  }
+  const value = result.value
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined
+}
+
 export function readAttributes(
   attributes: Iterable<{ name: string; value: string }>,
   type: NodeType | MarkType,
-  fields: AttributeFields,
-  formats: AttrFormats = {},
+  contracts: AttrContracts,
+  base?: Attrs,
 ): Attrs {
-  const specs = visibleSpecs(type)
-  const attrs: Record<string, unknown> = {}
-  for (const { name, value } of attributes) {
-    refuseUnknownAttrs(type, [name], specs)
-    const spec = specs[name]!
-    const wire = resolveFormat(type, name, spec, formats)
-    const parsed =
-      wire.format === "json" ? parseJsonAttr(value, wire.sample, type.name, name) : value
-    const field = own(fields, name)
-    if (field) {
-      attrs[name] = checked(field, parsed, type.name, name, value)
-    } else {
-      if (wire.format === "json" && wire.sample !== undefined && parsed !== null) {
-        refuseTypeMismatch(wire.sample, parsed, type.name, name, value)
+  const parsed = parseAttributes(attributes, type, contracts)
+  const contract = contracts.get(type)
+  const keys = Object.keys(parsed)
+  if (contract && (keys.length > 0 || base !== undefined)) {
+    const candidate = { ...visibleDefaults(type), ...base, ...parsed }
+    const validated = validateAttrs(
+      candidate,
+      type,
+      contract,
+      base === undefined ? new Set(keys) : undefined,
+    )
+    if (validated) {
+      for (const key of keys) {
+        if (Object.hasOwn(validated, key)) parsed[key] = validated[key]
       }
-      attrs[name] = parsed
     }
   }
-  refuseInvalidAttrs(type, attrs)
-  return attrs
+  refuseInvalidAttrs(type, parsed)
+  return parsed
 }
 
-function parseJsonAttr(written: string, sample: unknown, owner: string, name: string): unknown {
-  try {
-    return JSON.parse(written)
-  } catch {
-    throw typeHintRefusal(sample, owner, name, written)
-  }
+export function readCompleteAttrs(
+  attributes: Iterable<{ name: string; value: string }>,
+  type: NodeType | MarkType,
+  contracts: AttrContracts,
+  base: Attrs = {},
+): Attrs {
+  const complete = completeAttrs(type, { ...base, ...parseAttributes(attributes, type, contracts) })
+  const contract = contracts.get(type)
+  if (!contract) return complete
+  const validated = validateAttrs(complete, type, contract)
+  // Preserve attrs the schema omitted (such as block id) alongside schema-validated values.
+  const merged = validated ? { ...complete, ...validated } : complete
+  refuseInvalidAttrs(type, merged)
+  return merged
 }
 
-function refuseTypeMismatch(
-  sample: unknown,
-  parsed: unknown,
-  owner: string,
-  name: string,
-  written: string,
-): void {
-  const expected = Array.isArray(sample) ? "array" : typeof sample
-  const actual = Array.isArray(parsed) ? "array" : typeof parsed
-  if (expected !== actual) throw typeHintRefusal(sample, owner, name, written)
-}
-
-function typeHintRefusal(sample: unknown, owner: string, name: string, written: string): Refusal {
-  const shown = JSON.stringify(written)
-  if (Array.isArray(sample)) return new Refusal(`${owner} ${name} is an array, written as JSON`)
-  switch (typeof sample) {
-    case "number":
-      return new Refusal(`${owner} ${name} is a number, not ${shown}`)
-    case "boolean":
-      return new Refusal(`${owner} ${name} is true or false, not ${shown}`)
-    case "object":
-      if (sample !== null) return new Refusal(`${owner} ${name} is an object, written as JSON`)
-  }
-  return new Refusal(`${owner} ${name} must be valid JSON, not ${shown}`)
-}
-
-function checked(
-  field: AttrField,
-  value: unknown,
-  owner: string,
-  name: string,
-  written: string,
-): unknown {
-  const result = field.safeParse(value)
-  if (result.success) return result.data
-  const issue = result.error.issues[0]
-  const message = issue?.message ?? "invalid"
-  if (issue?.path.length) {
-    throw new Refusal(
-      `${owner} ${[name, ...issue.path].map(String).join(".")} is invalid: ${message}`,
-    )
-  }
-  throw new Refusal(`${owner} ${name} can't be ${JSON.stringify(written)}: ${message}`)
+export function readRewriteAttrs(
+  attributes: Iterable<{ name: string; value: string }>,
+  type: NodeType | MarkType,
+  contracts: AttrContracts,
+  currentAttrs: Attrs,
+): Attrs {
+  const visible = { ...visibleDefaults(type), ...parseAttributes(attributes, type, contracts) }
+  const keys = Object.keys(visible)
+  const contract = contracts.get(type)
+  if (!contract || keys.every((key) => deepEqual(currentAttrs[key], visible[key]))) return visible
+  const validated = validateAttrs({ ...currentAttrs, ...visible }, type, contract)
+  const next = validated
+    ? Object.fromEntries(
+        keys.map((key) => [key, Object.hasOwn(validated, key) ? validated[key] : visible[key]]),
+      )
+    : visible
+  refuseInvalidAttrs(type, next)
+  return next
 }
