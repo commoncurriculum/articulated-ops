@@ -1,5 +1,5 @@
 import type { StandardJSONSchemaV1, StandardSchemaV1 } from "@standard-schema/spec"
-import { fromJsonSchema, type Type, type as ark } from "arktype"
+import { fromJsonSchema, lineOf, type Type, type as ark } from "arktype"
 import { type Attrs, type MarkType, NodeType, type Schema } from "prosemirror-model"
 
 import {
@@ -9,17 +9,15 @@ import {
   deepEqual,
   own,
   refuseInvalidAttrs,
-  refuseUnknownAttrs,
 } from "../attrs"
 import { Refusal } from "../refusal"
 import { xmlAttribute } from "./escape"
 
 export type AttrSchema = StandardSchemaV1 & StandardJSONSchemaV1
-export type AttrFormat = "text" | "json"
 
-export interface AttrContract {
-  readonly schema: AttrSchema
-  readonly formats: { readonly [attr: string]: AttrFormat }
+interface AttrContract {
+  readonly decode: Type<Record<string, unknown>>
+  readonly validate: Type
 }
 
 export type AttrContracts = ReadonlyMap<NodeType | MarkType, AttrContract>
@@ -45,13 +43,18 @@ const ARRAY_TYPE = ark("unknown[]")
 const OBJECT_TYPE = ark.object.as<Record<string, unknown>>()
 const TEXT_ATTR_TYPE = ark("string | null | undefined")
 const JSON_VALUE = ark.keywords.string.json.parse
+function attributeDecoder(fields: Record<string, unknown>): Type<Record<string, unknown>> {
+  return ark.raw({ "+": "reject", ...fields }).as<Record<string, unknown>>()
+}
 
-function deriveFormat(prop: Type, owner: string, name: string): AttrFormat {
+const NO_ATTRS = attributeDecoder({})
+
+function xmlAttributeType(prop: Type, owner: string, name: string) {
   if (prop.equals(ark.never) || prop.equals(ark.undefined)) {
     throw new Error(`<${owner}>.${name} accepts no XML value (${prop.expression})`)
   }
-  if (!prop.overlaps(ark.string)) return "json"
-  if (prop.extends(TEXT_ATTR_TYPE)) return "text"
+  if (!prop.overlaps(ark.string)) return JSON_VALUE
+  if (prop.extends(TEXT_ATTR_TYPE)) return ark.string
   throw new Error(`<${owner}>.${name} has ambiguous XML type: ${prop.expression}`)
 }
 
@@ -88,11 +91,17 @@ export function compileAttrContracts(
       )
     }
 
-    const formats: Record<string, AttrFormat> = {}
-    for (const name of names) {
-      formats[name] = deriveFormat(objectType.get(name), type.name, name)
-    }
-    contracts.set(type, { schema: attrSchema, formats })
+    contracts.set(type, {
+      decode: attributeDecoder(
+        Object.fromEntries(
+          names.map((name) => [
+            `${name}?`,
+            xmlAttributeType(objectType.get(name), type.name, name),
+          ]),
+        ),
+      ),
+      validate: ark.raw(attrSchema),
+    })
   }
 
   return contracts
@@ -122,37 +131,21 @@ function parseAttributes(
   type: NodeType | MarkType,
   contracts: AttrContracts,
 ): Record<string, unknown> {
-  const specs = visibleSpecs(type)
-  const parsed: Record<string, unknown> = {}
-  const formats = contracts.get(type)?.formats
+  const input: Record<string, string> = Object.create(null)
+  for (const { name, value } of attributes) input[name] = value
 
-  for (const { name, value } of attributes) {
-    refuseUnknownAttrs(type, [name], specs)
-    if (formats?.[name] === "json") {
-      const decoded = JSON_VALUE(value)
-      if (decoded instanceof ark.errors) {
-        throw new Refusal(`${type.name} ${name}: ${decoded.summary}`)
-      }
-      parsed[name] = decoded
-    } else {
-      parsed[name] = value
-    }
+  let decode = contracts.get(type)?.decode
+  if (!decode) {
+    const names = Object.keys(visibleSpecs(type))
+    decode = names.length
+      ? attributeDecoder(Object.fromEntries(names.map((name) => [`${name}?`, ark.string])))
+      : NO_ATTRS
   }
-
-  return parsed
-}
-
-function issuePath(issue: StandardSchemaV1.Issue): string[] {
-  return (issue.path ?? []).map((segment) =>
-    String(typeof segment === "object" && segment !== null ? segment.key : segment),
-  )
-}
-
-function formatIssue(type: NodeType | MarkType, issue: StandardSchemaV1.Issue): string {
-  const path = issuePath(issue)
-  return path.length > 0
-    ? `${type.name} ${path.join(".")}: ${issue.message}`
-    : `${type.name}: ${issue.message}`
+  const parsed = decode(input)
+  if (parsed instanceof ark.errors) {
+    throw new Refusal(`${type.name}: ${lineOf(parsed.issues[0]!)}`)
+  }
+  return { ...parsed }
 }
 
 function validateAttrs(
@@ -161,23 +154,16 @@ function validateAttrs(
   contract: AttrContract,
   onlyKeys?: ReadonlySet<string>,
 ): Record<string, unknown> | undefined {
-  const result = contract.schema["~standard"].validate(candidate)
-  if (result instanceof Promise) {
-    throw new Error(`attrSchema for <${type.name}> must validate synchronously`)
-  }
-  if (result.issues) {
+  const result: unknown = contract.validate(candidate)
+  if (result instanceof ark.errors) {
     const issue = onlyKeys
-      ? result.issues.find((entry) => {
-          const first = issuePath(entry)[0]
-          return first === undefined || onlyKeys.has(first)
-        })
+      ? result.issues.find(({ path }) => path.length === 0 || onlyKeys.has(String(path[0])))
       : result.issues[0]
     if (!issue) return undefined
-    throw new Refusal(formatIssue(type, issue))
+    throw new Refusal(`${type.name}: ${lineOf(issue)}`)
   }
-  const value = result.value
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
+  return typeof result === "object" && result !== null && !Array.isArray(result)
+    ? (result as Record<string, unknown>)
     : undefined
 }
 
