@@ -606,6 +606,7 @@ describe("split", () => {
 describe("join", () => {
   it("joins two neighboring text blocks with the separator between", () => {
     const tr = edit(doc, idList, { op: "join", first: draw, second: share, separator: " " })
+    expect(tr.steps[0]!.toJSON()).toMatchObject({ structure: true })
     expect(tr.doc.child(0).child(1).textContent).toBe(
       "Draw a pizza cut into 4 slices. Share with a partner.",
     )

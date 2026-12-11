@@ -312,6 +312,99 @@ describe("whitespace and round-tripping", () => {
   })
 })
 
+describe("Xml.edit", () => {
+  it("preserves single-line spaces and trims pretty-print edges in whole-block replacements", () => {
+    const [id] = idsOf(doc, idList, "paragraph")
+    const replace = (content: string) =>
+      xml.edit(doc, idList, { op: "replace", in: id, content }).doc.child(0).child(1).textContent
+
+    expect(replace("  hello  ")).toBe("  hello  ")
+    expect(replace("   ")).toBe("   ")
+    expect(replace("\n  hello  \n")).toBe("hello")
+    expect(replace("\n  &#32;hello&#32;  \n")).toBe(" hello ")
+  })
+
+  it("refuses to edit a document from a different schema", () => {
+    const foreignDoc = new Schema(schema.spec).nodeFromJSON(doc.toJSON())
+    const [id] = idsOf(doc, idList, "paragraph")
+    expect(refused(() => xml.edit(foreignDoc, idList, { op: "delete", ids: [id] }))).toContain(
+      "document schema",
+    )
+  })
+
+  it("decodes a replacement in the block that matched a container search", () => {
+    const code = schema.nodes.code.create(null, schema.text("original"))
+    const { doc, idList } = docWithIds(section("Card", code, paragraph(text("ordinary prose"))))
+    const tr = xml.edit(doc, idList, {
+      op: "replace",
+      in: "base:0",
+      find: "original",
+      content: "&lt;bold>",
+    })
+    expect(tr.doc.firstChild!.child(1).textContent).toBe("<bold>")
+  })
+
+  it("validates inherited attributes when retyping a block", () => {
+    const schema = new Schema({
+      nodes: {
+        doc: { content: "block+" },
+        paragraph: { group: "block", attrs: { theme: { default: "legacy" } } },
+        heading: { group: "block", attrs: { theme: { default: "current" } } },
+        text: {},
+      },
+    })
+    const doc = schema.nodes.doc.create(null, schema.nodes.paragraph.create())
+    const idList = IdList.new().insertAfter(
+      null,
+      { bunchId: "theme", counter: 0 },
+      doc.content.size,
+    )
+    const xml = new Xml({
+      schema,
+      attrSchemas: { paragraph: ark({ theme: "string" }), heading: ark({ theme: "'current'" }) },
+    })
+    const edit = { op: "set", ids: ["theme:0"], type: "heading" }
+
+    expect(refused(() => xml.edit(doc, idList, edit))).toContain("heading: theme")
+    const tr = xml.edit(doc, idList, { ...edit, attrs: [{ name: "theme", value: "current" }] })
+    expect(tr.doc.firstChild!.toJSON()).toEqual({ type: "heading", attrs: { theme: "current" } })
+  })
+
+  it("decodes the XML edit and applies it to the named block", () => {
+    const [id] = idsOf(doc, idList, "paragraph")
+    const tr = xml.edit(doc, idList, {
+      op: "replace",
+      in: id,
+      find: '<mention name="Ada"/> &lt;say>',
+      content: "<bold>Ada speaks</bold>",
+    })
+    expect(tr.doc.child(0).child(1).textContent).toBe("Tom & Ada speaks hi")
+    expect(tr.doc.child(0).child(1).child(1).marks).toEqual([schema.marks.bold.create()])
+    expect(
+      refused(() => xml.edit(doc, idList, { op: "set", ids: [id], type: "mention" })),
+    ).toContain("type must be")
+  })
+
+  it("keeps whole-block replacement whitespace in preformatted nodes", () => {
+    const pre = new Schema({
+      nodes: {
+        doc: { content: "code" },
+        code: { content: "text*", code: true },
+        text: {},
+      },
+    })
+    const block = pre.nodes.code.create(null, pre.text("original"))
+    const codeDoc = pre.nodes.doc.create(null, block)
+    const ids = IdList.new().insertAfter(null, { bunchId: "pre", counter: 0 }, codeDoc.content.size)
+    const tr = new Xml({ schema: pre }).edit(codeDoc, ids, {
+      op: "replace",
+      in: "pre:0",
+      content: "  indented\n",
+    })
+    expect(tr.doc.textContent).toBe("  indented\n")
+  })
+})
+
 describe("find, rewrite, splitInto, mark, and refusals", () => {
   it("reads find XML with inline nodes as ￼, or literal text for non-XML / unknown tags", () => {
     expect(xml.find('Tom &amp; <mention name="a>b"/> <bold>hi</bold>')).toBe("Tom & ￼ hi")

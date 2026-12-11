@@ -8,7 +8,7 @@ import {
   type Node as PMNode,
   Slice,
 } from "prosemirror-model"
-import { ReplaceAroundStep, Transform } from "prosemirror-transform"
+import { ReplaceAroundStep, ReplaceStep, Transform } from "prosemirror-transform"
 
 import { attrSpecs, completeAttrs } from "./attrs"
 import { findMatch, wholeTextBlock } from "./find"
@@ -21,15 +21,30 @@ import { applyStep, locateEach, replaceRange, setChangedAttrs } from "./steps"
 
 export type { Keep, NewBlock, Rewrite }
 
+type SetBlock<A> = { id: string; type?: NodeType | undefined; attrs: A }
+
 export type Op =
   /** The found text, or the whole block's, becomes `content`; content all plain text keeps the marks there. */
-  | { op: "replace"; in: string; find: string; nth?: number; content: readonly PMNode[] }
+  | {
+      op: "replace"
+      in: string
+      find: string
+      nth?: number | undefined
+      content: readonly PMNode[]
+    }
   | { op: "replace"; in: string; find?: undefined; nth?: undefined; content: readonly PMNode[] }
   /** Adds `mark` to the found text, or removes the marks of a type from it. */
-  | { op: "mark"; in: string; find: string; nth?: number; action: "add"; mark: Mark }
-  | { op: "mark"; in: string; find: string; nth?: number; action: "remove"; type: MarkType }
+  | { op: "mark"; in: string; find: string; nth?: number | undefined; action: "add"; mark: Mark }
+  | {
+      op: "mark"
+      in: string
+      find: string
+      nth?: number | undefined
+      action: "remove"
+      type: MarkType
+    }
   /** Sets attrs, and with `type` retypes the block, which replaces its opening and so its id. */
-  | { op: "set"; blocks: readonly { id: string; type?: NodeType; attrs: Attrs }[] }
+  | { op: "set"; blocks: readonly SetBlock<Attrs>[] }
   | {
       op: "insert"
       at: "before" | "after" | "start" | "end"
@@ -40,7 +55,7 @@ export type Op =
   /** Ends the block holding `before` there, and moves the blocks from `before` on to the end of `into`. */
   | { op: "split"; before: string; into: PMNode }
   /** Joins two adjacent text blocks (with `separator` between) or two adjacent containers. */
-  | { op: "join"; first: string; second: string; separator?: string }
+  | { op: "join"; first: string; second: string; separator?: string | undefined }
   /** Each node keeps its id; only the text and attrs that differ change. Nodes can't move. */
   | { op: "rewrite"; nodes: readonly Rewrite[] }
 
@@ -49,14 +64,14 @@ export function edit(doc: PMNode, idList: IdList, op: Op): Transform {
   const tr = new Transform(doc)
   switch (op.op) {
     case "replace":
-      replaceOp(doc, idList, tr, op)
-      break
+      return replaceText(tr, idList, op, () => op.content)
     case "mark":
       markOp(doc, idList, tr, op)
       break
     case "set":
-      setOp(doc, idList, tr, op)
-      break
+      return setBlocks(tr, idList, op.blocks, (attrs, type, base, retype) =>
+        retype ? completeAttrs(type, { ...base, ...attrs }) : attrs,
+      )
     case "insert":
       insertOp(doc, idList, tr, op)
       break
@@ -76,18 +91,20 @@ export function edit(doc: PMNode, idList: IdList, op: Op): Transform {
   return tr
 }
 
-function replaceOp(
-  doc: PMNode,
-  idList: IdList,
+export function replaceText(
   tr: Transform,
-  { in: within, find, nth, content }: Extract<Op, { op: "replace" }>,
-): void {
-  const inherit = content.every((node) => node.isText && node.marks.length === 0)
+  idList: IdList,
+  { in: within, find, nth }: { in: string; find?: string | undefined; nth?: number | undefined },
+  contentFor: (node: PMNode) => readonly PMNode[],
+): Transform {
   const { block, start, end } =
     find !== undefined
-      ? findMatch(doc, idList, within, find, nth)
-      : wholeTextBlock(doc, idList, within)
+      ? findMatch(tr.doc, idList, within, find, nth)
+      : wholeTextBlock(tr.doc, idList, within)
+  const content = contentFor(block.node)
+  const inherit = content.every((node) => node.isText && node.marks.length === 0)
   replaceInline(tr, block, start, end, content, inherit)
+  return tr
 }
 
 function markOp(doc: PMNode, idList: IdList, tr: Transform, op: Extract<Op, { op: "mark" }>): void {
@@ -106,27 +123,30 @@ function markOp(doc: PMNode, idList: IdList, tr: Transform, op: Extract<Op, { op
   }
 }
 
-function setOp(
-  doc: PMNode,
-  idList: IdList,
+export function setBlocks<A>(
   tr: Transform,
-  { blocks }: Extract<Op, { op: "set" }>,
-): void {
+  idList: IdList,
+  blocks: readonly SetBlock<A>[],
+  attrsFor: (attrs: A, type: NodeType, base: Attrs, retype: boolean) => Attrs,
+): Transform {
   if (blocks.length === 0) throw new Refusal("set names no blocks")
-  const targets = locateEach(doc, idList, blocks, "set twice in the same set")
-  for (const { item } of targets) {
-    if (item.type === undefined && Object.keys(item.attrs).length === 0) {
-      throw new Refusal("set takes a type, attributes, or both")
-    }
+  const targets = locateEach(tr.doc, idList, blocks, "set twice in the same set").map(
+    ({ item, located }) => {
+      const type = item.type ?? located.node.type
+      const retype = type !== located.node.type
+      const base = retype ? keptAttrs(located.node, type) : located.node.attrs
+      const attrs = attrsFor(item.attrs, type, base, retype)
+      if (item.type === undefined && Object.keys(attrs).length === 0) {
+        throw new Refusal("set takes a type, attributes, or both")
+      }
+      return { id: item.id, located, type, attrs, retype }
+    },
+  )
+  for (const { id, located, type, attrs, retype } of targets) {
+    if (retype) setType(tr, located.pos, type, attrs, id)
+    else setChangedAttrs(tr, located, attrs)
   }
-  for (const { item, located } of targets) {
-    const { id, type, attrs } = item
-    if (type === undefined || type === located.node.type) {
-      setChangedAttrs(tr, located, attrs)
-    } else {
-      setType(tr, located.pos, type, { ...keptAttrs(located.node, type), ...attrs }, id)
-    }
-  }
+  return tr
 }
 
 function insertOp(
@@ -215,7 +235,11 @@ function joinOp(
     firstKind === "text" && separator
       ? Fragment.from(doc.type.schema.text(separator))
       : Fragment.empty
-  replaceRange(tr, second.pos - 1, second.pos + 1, between, "join those blocks")
+  applyStep(
+    tr,
+    new ReplaceStep(second.pos - 1, second.pos + 1, new Slice(between, 0, 0), true),
+    "join those blocks",
+  )
 }
 
 function placement(
@@ -251,7 +275,7 @@ function setType(tr: Transform, pos: number, type: NodeType, attrs: Attrs, id: s
   if (!type.validContent(node.content)) {
     throw new Refusal(`${id} can't become a <${type.name}>, which can't hold its content`)
   }
-  tr.setNodeMarkup(mapped, type, completeAttrs(type, attrs))
+  tr.setNodeMarkup(mapped, type, attrs)
 }
 
 function keptAttrs(node: PMNode, type: NodeType): Record<string, unknown> {

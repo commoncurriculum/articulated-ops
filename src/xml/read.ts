@@ -1,3 +1,4 @@
+import { type as ark } from "arktype"
 import type { IdList } from "articulated"
 import {
   type Attrs,
@@ -8,10 +9,11 @@ import {
   type NodeType,
   type Schema,
 } from "prosemirror-model"
+import type { Transform } from "prosemirror-transform"
 
 import { own } from "../attrs"
 import { locateBlock, type Located } from "../ids"
-import { kindOf } from "../kind"
+import { isBlockType, kindOf } from "../kind"
 import { Refusal } from "../refusal"
 import type { Keep, Rewrite } from "../rewrite"
 import { textBlocksIn } from "../text"
@@ -24,6 +26,7 @@ import {
   readCompleteAttrs,
   readRewriteAttrs,
 } from "./attributes"
+import { applyXmlEdit, xmlEditSchema } from "./edit"
 import {
   childElements,
   createNode,
@@ -49,17 +52,27 @@ const OUTSIDE_A_BLOCK = "outside a block; wrap it in a block"
 export class Xml {
   private readonly schema: Schema
   private readonly contracts: AttrContracts
+  private readonly parseEdit: ReturnType<typeof xmlEditSchema>
   private readonly newBlockAttrs: (type: NodeType) => Attrs
   private readonly inlineCtx: InlineContext
 
   constructor(options: XmlOptions) {
     this.schema = options.schema
     this.contracts = compileAttrContracts(this.schema, options.attrSchemas ?? {})
+    this.parseEdit = xmlEditSchema(this.schema)
     this.newBlockAttrs = options.newBlockAttrs ?? (() => ({}))
     this.inlineCtx = {
       schema: this.schema,
       readCompleteAttrs: (attributes, type) => readCompleteAttrs(attributes, type, this.contracts),
     }
+  }
+
+  edit(doc: PMNode, idList: IdList, input: unknown): Transform {
+    if (doc.type.schema !== this.schema)
+      throw new Refusal("the document schema does not match the XML schema")
+    const parsed = this.parseEdit(input)
+    if (parsed instanceof ark.errors) throw new Refusal(parsed.summary)
+    return applyXmlEdit(this, this.contracts, doc, idList, parsed)
   }
 
   write(doc: PMNode, idList: IdList): string {
@@ -71,10 +84,10 @@ export class Xml {
   }
 
   /** Inline content to go into `within`, a text block or the text blocks inside it. */
-  inline(source: string, within: PMNode): PMNode[] {
+  inline(source: string, within: PMNode, { trim = false }: { trim?: boolean } = {}): PMNode[] {
     const holders = new Set(textBlocksIn(within).map(({ block }) => block.type))
     return readInline(this.inlineCtx, parseXml(source), {
-      trim: false,
+      trim: trim && within.type.whitespace !== "pre",
       existing: within.content,
       holders: [...holders],
     })
@@ -155,7 +168,7 @@ export class Xml {
   /** A type a block can have: not inline, and not the doc. */
   blockType(name: string): NodeType | undefined {
     const type = own(this.schema.nodes, name)
-    return type && !type.isInline && type !== this.schema.topNodeType ? type : undefined
+    return type && isBlockType(type) ? type : undefined
   }
 
   attributes(
