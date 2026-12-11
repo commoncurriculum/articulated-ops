@@ -74,6 +74,7 @@ export function edit(doc: PMNode, idList: IdList, op: Op): Transform {
       )
     case "insert":
       insertOp(doc, idList, tr, op)
+      if (op.at === "before") tr.insertBefore = tr.steps[0]
       break
     case "delete":
       deleteOp(doc, idList, tr, op)

@@ -8,6 +8,15 @@ export const ElementIdSchema = ark({
 const TargetIdsSchema = ElementIdSchema.merge({ count: "number.integer > 0" }).array()
 export type TargetIds = typeof TargetIdsSchema.infer
 
+const NodeJSONSchema = ark({ "[string]": "unknown" })
+
+/** Slice.toJSON(); an empty slice is left out. */
+const SliceJSONSchema = ark({
+  content: NodeJSONSchema.array(),
+  "openStart?": "number.integer >= 0 | undefined",
+  "openEnd?": "number.integer >= 0 | undefined",
+})
+
 /**
  * headInclId is the head of the deleted range, inclusive, so that deletions are closed
  * intervals, which don't expand to include concurrently-inserted content at either end
@@ -16,6 +25,7 @@ export type TargetIds = typeof TargetIdsSchema.infer
 export const ReplaceRangeSchema = ark.or(
   {
     type: "'insert'",
+    "before?": "true",
     /** null for the start (resp. end) of the list. */
     anchorId: ElementIdSchema.or("null"),
     newId: ElementIdSchema,
@@ -25,12 +35,14 @@ export const ReplaceRangeSchema = ark.or(
     anchorId: ElementIdSchema,
     headInclId: ElementIdSchema,
     "targetIds?": TargetIdsSchema,
+    "expected?": SliceJSONSchema,
   },
   {
     type: "'replace'",
     anchorId: ElementIdSchema,
     headInclId: ElementIdSchema,
     "targetIds?": TargetIdsSchema,
+    "expected?": SliceJSONSchema,
     newId: ElementIdSchema,
   },
 )
@@ -44,15 +56,6 @@ const ReplaceAroundRangeSchema = ReplaceRangeSchema.or({
 
 export type ReplaceAroundRange = typeof ReplaceAroundRangeSchema.infer
 
-const NodeJSONSchema = ark({ "[string]": "unknown" })
-
-/** Slice.toJSON(); an empty slice is left out. */
-const SliceJSONSchema = ark({
-  content: NodeJSONSchema.array(),
-  "openStart?": "number.integer >= 0 | undefined",
-  "openEnd?": "number.integer >= 0 | undefined",
-})
-
 /** Mark.toJSON(). */
 const MarkJSONSchema = ark({
   type: "string",
@@ -65,7 +68,7 @@ const MatchSchema = ark({ ids: TargetIdsSchema.atLeastLength(1), slice: SliceJSO
 
 export const UpdateSchema = ark
   .or(
-    /** ReplaceStep. range is in forwards mode. */
+    /** ReplaceStep. range is forwards unless anchored before a block. */
     {
       type: "'replace'",
       range: ReplaceRangeSchema,
@@ -110,6 +113,7 @@ export const UpdateSchema = ark
     {
       type: "'nodeAttr'",
       elementId: ElementIdSchema,
+      "expected?": "unknown",
       attr: "string",
       value: "unknown",
     },
@@ -127,11 +131,17 @@ export type SliceJSON = typeof SliceJSONSchema.infer
 export type MarkJSON = typeof MarkJSONSchema.infer
 
 function hasReplacementTargets(range: ReplaceAroundRange): boolean {
-  return range.type === "empty" || range.type === "insert" || !!range.targetIds?.length
+  return (
+    range.type === "empty" ||
+    range.type === "insert" ||
+    (!!range.targetIds?.length && !!range.expected)
+  )
 }
 
 export function hasUpdateTargets(update: Update): boolean {
   switch (update.type) {
+    case "nodeAttr":
+      return Object.hasOwn(update, "expected")
     case "changeMark":
       return !!update.targetIds?.length
     case "replace":

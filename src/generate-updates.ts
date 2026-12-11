@@ -49,21 +49,25 @@ export function generateUpdates<M extends object>(
   for (let i = 0; i < tr.steps.length; i++) {
     const step = tr.steps[i]!
     if (step instanceof ReplaceStep && step.from === step.to && step.slice.size === 0) continue
-    const fields = metadata(step, tr.docs[i]!)
+    const doc = tr.docs[i]!
+    const fields = metadata(step, doc)
 
     if (step instanceof ReplaceStep) {
+      const before = captureTargets && tr instanceof EditTransform && tr.insertBefore === step
       const [newIdList, range] = generateReplaceRange(
         step.from,
         step.to,
         step.slice.size,
-        "forwards",
+        before ? "backwards" : "forwards",
         idList,
         idGen,
       )
+      if (before && range.type === "insert") range.before = true
       updates.push({
         ...fields,
         type: "replace",
-        range: captureTargets ? captureReplacement(range, idList, step.from, step.to) : range,
+
+        range: captureTargets ? captureReplacement(range, doc, idList, step.from, step.to) : range,
         slice: sliceJSON(step.slice),
         // @ts-expect-error structure is missing from types
         structure: step.structure,
@@ -91,10 +95,10 @@ export function generateUpdates<M extends object>(
         ...fields,
         type: "replaceAround",
         leftRange: captureTargets
-          ? captureReplacement(leftRange, idList, step.from, step.gapFrom)
+          ? captureReplacement(leftRange, doc, idList, step.from, step.gapFrom)
           : leftRange,
         rightRange: captureTargets
-          ? captureReplacement(rightRange, idList, step.gapTo, step.to)
+          ? captureReplacement(rightRange, doc, idList, step.gapTo, step.to)
           : rightRange,
         slice: sliceJSON(step.slice),
         insert: step.insert,
@@ -127,6 +131,7 @@ export function generateUpdates<M extends object>(
         ...fields,
         type: "nodeAttr",
         elementId: idList.at(step.pos),
+        ...(captureTargets && { expected: doc.nodeAt(step.pos)!.attrs[step.attr] }),
         attr: step.attr,
         value: step.value,
       })
@@ -159,13 +164,18 @@ export function generateUpdates<M extends object>(
 
 function captureReplacement<R extends ReplaceAroundRange>(
   range: R,
+  doc: Node,
   ids: IdList,
   from: number,
   to: number,
 ): R {
   return range.type === "insert" || range.type === "empty"
     ? range
-    : { ...range, targetIds: captureTargetIds(ids, from, to) }
+    : {
+        ...range,
+        expected: sliceJSON(doc.slice(from, to)),
+        targetIds: captureTargetIds(ids, from, to),
+      }
 }
 
 function generateReplaceAroundRange(

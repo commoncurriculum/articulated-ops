@@ -1,9 +1,10 @@
-import { ElementIdGenerator } from "articulated"
-import { Fragment, Slice } from "prosemirror-model"
+import { ElementIdGenerator, IdList } from "articulated"
+import { Fragment, Slice, Schema, type Node } from "prosemirror-model"
 import { AddMarkStep, ReplaceAroundStep, ReplaceStep, Transform } from "prosemirror-transform"
 import { describe, expect, it } from "vitest"
 
 import { applyUpdatesAtomic, captureTargetIds, edit, generateUpdates, UpdateSchema } from "../src"
+import { Xml } from "../src/xml"
 import {
   applyTransform,
   attrSchemas,
@@ -35,7 +36,8 @@ function concurrent(tr: Transform) {
 }
 
 function updatesFrom(tr: Transform, idList = before.idList) {
-  return generateUpdates(tr, idList, new ElementIdGenerator(() => "edit"), () => ({}), {
+  let bunch = 0
+  return generateUpdates(tr, idList, new ElementIdGenerator(() => "edit" + bunch++), () => ({}), {
     captureTargets: true,
   })[1]
 }
@@ -274,4 +276,63 @@ it("checks the whole match even when the diff only inserts punctuation", () => {
   const changed = concurrent(new Transform(before.doc).replaceWith(from, from + 1, text("P")))
   expect(applyUpdatesAtomic(batch, changed, options).ok).toBe(false)
   expect(applyUpdatesAtomic(batch, { ...before, doc: changed.doc }, options).ok).toBe(false)
+})
+
+describe("managed attributes", () => {
+  const owned = {
+    group: "block",
+    content: "text*",
+    managedBlockAttrs: ["owner"],
+    attrs: { owner: {} },
+  }
+  const local = new Schema({
+    nodes: {
+      doc: { content: "container+" },
+      container: { content: "block*" },
+      paragraph: owned,
+      heading: owned,
+      text: {},
+    },
+  })
+  const reader = new Xml({
+    schema: local,
+    attrSchemas: {},
+    newBlockAttrs: () => ({ owner: "host" }),
+  })
+  const doc = local.node("doc", null, [
+    local.node("container", null, [
+      local.node("paragraph", { owner: "existing" }, local.text("abc")),
+    ]),
+  ])
+  const idList = IdList.new().insertAfter(null, { bunchId: "base", counter: 0 }, doc.content.size)
+  const [id] = idsOf(doc, idList, "paragraph", reader)
+  const policy = {
+    attributeSchema: () => undefined,
+    allowInitialAttribute: (node: Node) => node.attrs.owner === "host",
+  }
+  function batch(input: unknown) {
+    const tr = reader.edit(doc, idList, input)
+    return UpdateSchema.array().assert(JSON.parse(JSON.stringify(updatesFrom(tr, idList))))
+  }
+  it("allows host initialization and rejects forged initial values", () => {
+    const updates = batch({ op: "insert", at: "after", id, content: "<paragraph>new</paragraph>" })
+    const result = applyUpdatesAtomic(updates, { doc, idList }, policy)
+    expect(result.ok && result.doc.firstChild?.lastChild?.attrs.owner).toBe("host")
+    expect(
+      applyUpdatesAtomic(
+        updates,
+        { doc, idList },
+        { ...policy, allowInitialAttribute: () => false },
+      ).ok,
+    ).toBe(false)
+  })
+  it("preserves a nested block's owner through a retype without a host id", () => {
+    const updates = batch({ op: "set", ids: [id], type: "heading" })
+    const result = applyUpdatesAtomic(updates, { doc, idList }, policy)
+    expect(result.ok && result.doc.nodeAt(1)?.attrs.owner).toBe("existing")
+    const update = updates[0]!
+    if (update.type !== "replaceAround" || !update.slice) throw new Error("expected retype")
+    update.slice.content[0]!.attrs = { owner: "host" }
+    expect(applyUpdatesAtomic(updates, { doc, idList }, policy).ok).toBe(false)
+  })
 })
