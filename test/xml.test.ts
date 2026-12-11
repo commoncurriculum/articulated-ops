@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest"
 import * as z from "zod"
 
 import { edit, locateBlock } from "../src"
-import { Xml } from "../src/xml"
+import { blockToXml, toXml, Xml } from "../src/xml"
 import {
   attrSchemas,
   docWithIds,
@@ -37,20 +37,20 @@ const { doc, idList } = docWithIds(
 
 describe("Xml.write", () => {
   it("writes each block with its id, attrs that aren't defaults, and marks around text", () => {
-    expect(xml.write(doc, idList)).toBe(
-      [
-        "<doc>",
-        `  <section id="base:0" color="red" owner='{"id":"o1","since":3}'>`,
-        '    <title id="base:1">Warm-up</title>',
-        `    <paragraph id="base:10" tags='["a","b"]'>Tom &amp; <mention name="Ada"/> &lt;say> <bold><highlight color="blue">hi</highlight></bold></paragraph>`,
-        '    <note id="base:28">',
-        '      <paragraph id="base:29">Inside.</paragraph>',
-        "    </note>",
-        '    <divider id="base:39"/>',
-        "  </section>",
-        "</doc>",
-      ].join("\n"),
-    )
+    const expected = [
+      "<doc>",
+      `  <section id="base:0" color="red" owner='{"id":"o1","since":3}'>`,
+      '    <title id="base:1">Warm-up</title>',
+      `    <paragraph id="base:10" tags='["a","b"]'>Tom &amp; <mention name="Ada"/> &lt;say> <bold><highlight color="blue">hi</highlight></bold></paragraph>`,
+      '    <note id="base:28">',
+      '      <paragraph id="base:29">Inside.</paragraph>',
+      "    </note>",
+      '    <divider id="base:39"/>',
+      "  </section>",
+      "</doc>",
+    ].join("\n")
+    expect(xml.write(doc, idList)).toBe(expected)
+    expect(toXml(doc, idList)).toBe(expected)
   })
 
   it("writes string attrs verbatim without double-quoting JSON-like text", () => {
@@ -118,23 +118,25 @@ describe("Xml.write", () => {
       "</note>",
     ].join("\n")
     expect(xml.writeBlock(located, idList)).toBe(noteXml)
+    expect(blockToXml(located, idList)).toBe(noteXml)
   })
 
-  it("throws when a text-format attr holds a non-string value", () => {
+  it("writes non-string runtime attrs and non-default nulls as JSON via standalone toXml", () => {
     const custom = new Schema({
       nodes: {
         doc: { content: "box+" },
-        box: { content: "text*", attrs: { meta: { default: null } } },
+        box: { content: "text*", attrs: { meta: { default: null }, caption: { default: "" } } },
         text: {},
       },
     })
-    const customXml = new Xml({
-      schema: custom,
-      attrSchemas: { box: z.object({ meta: z.string().nullable() }) },
-    })
-    const one = custom.nodes.doc.create(null, custom.nodes.box.create({ meta: { a: 1 } }))
+    const one = custom.nodes.doc.create(
+      null,
+      custom.nodes.box.create({ meta: { a: 1 }, caption: null }),
+    )
     const ids = IdList.new().insertAfter(null, { bunchId: "m", counter: 0 }, one.content.size)
-    expect(() => customXml.write(one, ids)).toThrow("<box>.meta is not a string (object)")
+    expect(toXml(one, ids)).toBe(
+      `<doc>\n  <box id="m:0" caption="null" meta='{"a":1}'></box>\n</doc>`,
+    )
   })
 
   it("round-trips: the blocks read back from the XML are the doc's blocks", () => {

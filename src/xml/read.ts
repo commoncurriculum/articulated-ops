@@ -63,11 +63,11 @@ export class Xml {
   }
 
   write(doc: PMNode, idList: IdList): string {
-    return toXml(doc, idList, this.contracts)
+    return toXml(doc, idList)
   }
 
   writeBlock(located: Located, idList: IdList): string {
-    return blockToXml(located, idList, this.contracts)
+    return blockToXml(located, idList)
   }
 
   /** Inline content to go into `within`, a text block or the text blocks inside it. */
@@ -95,12 +95,7 @@ export class Xml {
     if (kindOf(type) !== "container") {
       throw new Refusal(`<${type.name}> holds no blocks, so it can't be split into`)
     }
-    const attrs = readCompleteAttrs(
-      element.attributes,
-      type,
-      this.contracts,
-      this.newBlockAttrs(type),
-    )
+    const attrs = this.newBlockAttrsOf(element, type)
     const children = childElements(element.children, OUTSIDE_A_BLOCK).map((child) =>
       this.blockFrom(child),
     )
@@ -237,15 +232,14 @@ export class Xml {
     }
   }
 
+  private newBlockAttrsOf(element: XmlElementNode, type: NodeType): Attrs {
+    return readCompleteAttrs(element.attributes, type, this.contracts, this.newBlockAttrs(type))
+  }
+
   private blockFrom(element: XmlElementNode): PMNode {
     refuseNewId(element)
     const type = this.elementBlockType(element)
-    const attrs = readCompleteAttrs(
-      element.attributes,
-      type,
-      this.contracts,
-      this.newBlockAttrs(type),
-    )
+    const attrs = this.newBlockAttrsOf(element, type)
     const content = this.contentOf(element, type, Fragment.empty, OUTSIDE_A_BLOCK, (child) =>
       this.blockFrom(child),
     )

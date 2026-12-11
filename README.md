@@ -41,8 +41,7 @@ Every node and mark with visible attributes requires an entry in `attrSchemas` i
 Standard Schema with JSON Schema support (`StandardSchemaV1 & StandardJSONSchemaV1`, such as a
 `z.object(...)` in Zod v4 or `type(...)` in ArkType). `new Xml(...)` compiles each schema via
 ArkType's `fromJsonSchema` upfront and derives each attribute's XML wire format (`"text"` verbatim
-or `"json"` via `JSON.stringify`/`JSON.parse`), failing at construction if any attribute lacks a
-contract or has an ambiguous type.
+or `"json"` via JSON parsing). Standalone `toXml` and `blockToXml` are also exported.
 
 Whitespace inside `whitespace: "pre"` blocks and single-line text (`<paragraph>  </paragraph>`) is
 kept verbatim. In non-`pre` blocks, raw pretty-print newlines at the block's edges (and spaces

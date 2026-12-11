@@ -121,9 +121,7 @@ describe("attributes and Standard Schema contracts", () => {
       },
     })
 
-    expect(() => new Xml({ schema: simple })).toThrow(
-      "missing attrSchema for <box> (attributes: count)",
-    )
+    expect(() => new Xml({ schema: simple })).toThrow("missing attrSchema for <box> (count)")
 
     // Blocks whose only attribute is `id` do not need an attrSchema because `id` comes from ElementId.
     const idOnly = new Schema({
@@ -137,7 +135,7 @@ describe("attributes and Standard Schema contracts", () => {
 
     expect(
       () => new Xml({ schema: simple, attrSchemas: { box: {} as unknown as AttrSchema } }),
-    ).toThrow("attrSchema for <box> must implement StandardSchemaV1 and StandardJSONSchemaV1")
+    ).toThrow("attrSchema for <box> must implement StandardSchemaV1")
 
     expect(
       () =>
@@ -145,7 +143,7 @@ describe("attributes and Standard Schema contracts", () => {
           schema: simple,
           attrSchemas: { box: z.object({}) as unknown as AttrSchema },
         }),
-    ).toThrow('attrSchema for <box> is missing attribute "count"')
+    ).toThrow('Key "count" does not exist')
 
     expect(
       () =>
@@ -153,7 +151,7 @@ describe("attributes and Standard Schema contracts", () => {
           schema: simple,
           attrSchemas: { box: z.object({ count: z.unknown() }) },
         }),
-    ).toThrow("<box>.count has no determinable type")
+    ).toThrow("<box>.count has ambiguous XML type: unknown")
 
     expect(
       () =>
@@ -161,7 +159,7 @@ describe("attributes and Standard Schema contracts", () => {
           schema: simple,
           attrSchemas: { box: z.object({ count: z.never().optional() }) },
         }),
-    ).toThrow("<box>.count accepts no values")
+    ).toThrow("<box>.count accepts no XML value (undefined)")
 
     for (const nonObject of [z.string(), z.array(z.string()), z.object({ count: z.never() })]) {
       expect(
@@ -170,7 +168,7 @@ describe("attributes and Standard Schema contracts", () => {
             schema: simple,
             attrSchemas: { box: nonObject as unknown as AttrSchema },
           }),
-      ).toThrow("attrSchema for <box> must produce an object schema")
+      ).toThrow("attrSchema for <box> must be an object schema")
     }
 
     expect(
@@ -179,7 +177,7 @@ describe("attributes and Standard Schema contracts", () => {
           schema: simple,
           attrSchemas: { box: z.object({ count: z.union([z.string(), z.number()]) }) },
         }),
-    ).toThrow("<box>.count mixes string and non-string types, so its XML format is ambiguous")
+    ).toThrow("<box>.count has ambiguous XML type:")
   })
 
   it("validates with Standard Schema constraints, error paths, and cross-field refinements", () => {
@@ -202,7 +200,7 @@ describe("attributes and Standard Schema contracts", () => {
     const rangeXml = new Xml({ schema: crossField, attrSchemas: { range: rangeSchema } })
 
     expect(refused(() => rangeXml.blocks('<range start="12" end="5">x</range>'))).toBe(
-      "range is invalid: start must not exceed end",
+      "range: start must not exceed end",
     )
     expect(
       rangeXml.attributes([{ name: "end", value: "5" }], crossField.nodes.range, {
@@ -217,7 +215,7 @@ describe("attributes and Standard Schema contracts", () => {
           end: 10,
         }),
       ),
-    ).toBe("range is invalid: start must not exceed end")
+    ).toBe("range: start must not exceed end")
 
     const one = crossField.nodes.doc.create(
       null,
@@ -229,7 +227,7 @@ describe("attributes and Standard Schema contracts", () => {
       refused(() =>
         rangeXml.rewrite(`<range id="${rangeId}" start="9" end="5">x</range>`, one, ids),
       ),
-    ).toBe("range is invalid: start must not exceed end")
+    ).toBe("range: start must not exceed end")
 
     const refusedAttrs = (attrs: [string, string][], type = schema.nodes.section) =>
       refused(() =>
@@ -242,17 +240,17 @@ describe("attributes and Standard Schema contracts", () => {
     expect(refusedAttrs([["id", "x"]])).toBe('<section> has no attribute "id"')
     expect(refusedAttrs([["__proto__", "x"]])).toBe('<section> has no attribute "__proto__"')
     expect(refusedAttrs([["owner", '{"id":"x","since":"soon"}']])).toBe(
-      "section owner.since is invalid: Invalid input: expected number, received string",
+      "section owner.since: Invalid input: expected number, received string",
     )
-    expect(refusedAttrs([["owner", "{bad"]])).toBe('section owner must be valid JSON, not "{bad"')
+    expect(refusedAttrs([["owner", "{bad"]])).toBe("section owner: must be a JSON string")
     expect(refusedAttrs([["level", "high"]], schema.nodes.heading)).toBe(
-      'heading level must be valid JSON, not "high"',
+      "heading level: must be a JSON string",
     )
     expect(refusedAttrs([["level", '"high"']], schema.nodes.heading)).toBe(
-      'heading level can\'t be "\\"high\\"": Invalid input: expected number, received string',
+      "heading level: Invalid input: expected number, received string",
     )
     expect(refusedAttrs([["tags", "a"]], schema.nodes.paragraph)).toBe(
-      'paragraph tags must be valid JSON, not "a"',
+      "paragraph tags: must be a JSON string",
     )
   })
 
@@ -285,7 +283,7 @@ describe("attributes and Standard Schema contracts", () => {
       refused(() =>
         strictXml.attributes([{ name: "priority", value: "false" }], strict.nodes.item),
       ),
-    ).toBe('item priority can\'t be "false": Invalid input: expected number, received boolean')
+    ).toBe("item priority: Invalid input: expected number, received boolean")
   })
 
   it("supports custom non-Zod Standard Schema objects and rejects async validators", () => {
@@ -327,11 +325,9 @@ describe("attributes and Standard Schema contracts", () => {
 
     const [built] = customXml.blocks('<box tag="math" count="4">x</box>')
     expect(built!.attrs).toEqual({ tag: "math", count: 4 })
-    expect(refused(() => customXml.blocks('<box tag="a">x</box>'))).toBe(
-      'box tag can\'t be "a": too short',
-    )
+    expect(refused(() => customXml.blocks('<box tag="a">x</box>'))).toBe("box tag: too short")
     expect(refused(() => customXml.blocks('<box count="-1">x</box>'))).toBe(
-      'box count can\'t be "-1": must be non-negative',
+      "box count: must be non-negative",
     )
 
     const asyncSchema: AttrSchema = {
@@ -354,7 +350,7 @@ describe("attributes and Standard Schema contracts", () => {
     })
     const asyncXml = new Xml({ schema: asyncOne, attrSchemas: { box: asyncSchema } })
     expect(() => asyncXml.blocks("<box>x</box>")).toThrow(
-      "attrSchema for <box> returned a Promise; async validation is not supported",
+      "attrSchema for <box> must validate synchronously",
     )
   })
 
@@ -371,7 +367,7 @@ describe("attributes and Standard Schema contracts", () => {
       attrSchemas: { p: z.object({ code: z.string().min(5) }) },
     })
     expect(refused(() => codeXml.blocks('<p code="42">x</p>'))).toBe(
-      'p code can\'t be "42": Too small: expected string to have >=5 characters',
+      "p code: Too small: expected string to have >=5 characters",
     )
   })
 
@@ -650,11 +646,43 @@ describe("attributes and Standard Schema contracts", () => {
       [],
     )
 
-    expect(refused(() => arkXml.blocks('<card level="5">x</card>'))).toContain(
-      "card level can't be",
+    expect(refused(() => arkXml.blocks('<card level="5">x</card>'))).toBe(
+      "card level: must be at most 4",
     )
     expect(refused(() => arkXml.blocks('<card range=\'{"start":9,"end":2}\'>x</card>'))).toContain(
-      "card range",
+      "card range:",
     )
+
+    const normalizingSchema = new Schema({
+      nodes: {
+        doc: { content: "card+" },
+        card: { content: "text*", attrs: { tag: { default: null } } },
+        text: {},
+      },
+    })
+    const normalizingXml = new Xml({
+      schema: normalizingSchema,
+      attrSchemas: {
+        card: z.object({
+          tag: z
+            .string()
+            .nullable()
+            .transform((v) => (v === "" ? null : v)),
+        }),
+      },
+    })
+    const normDoc = normalizingSchema.nodes.doc.create(
+      null,
+      normalizingSchema.nodes.card.create({ tag: "old" }, normalizingSchema.text("body")),
+    )
+    const normIds = IdList.new().insertAfter(
+      null,
+      { bunchId: "n", counter: 0 },
+      normDoc.content.size,
+    )
+    const [normId] = idsOf(normDoc, normIds, "card", normalizingXml)
+    expect(
+      normalizingXml.rewrite(`<card id="${normId}" tag="">body</card>`, normDoc, normIds),
+    ).toMatchObject([{ attrs: { tag: null } }])
   })
 })
