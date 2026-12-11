@@ -1,9 +1,10 @@
-import { ElementIdGenerator } from "articulated"
-import { Fragment, Slice } from "prosemirror-model"
+import { ElementIdGenerator, IdList } from "articulated"
+import { Fragment, Slice, Schema, type Node } from "prosemirror-model"
 import { AddMarkStep, ReplaceAroundStep, ReplaceStep, Transform } from "prosemirror-transform"
 import { describe, expect, it } from "vitest"
 
 import { applyUpdatesAtomic, captureTargetIds, edit, generateUpdates, UpdateSchema } from "../src"
+import { Xml } from "../src/xml"
 import {
   applyTransform,
   attrSchemas,
@@ -35,7 +36,8 @@ function concurrent(tr: Transform) {
 }
 
 function updatesFrom(tr: Transform, idList = before.idList) {
-  return generateUpdates(tr, idList, new ElementIdGenerator(() => "edit"), () => ({}), {
+  let bunch = 0
+  return generateUpdates(tr, idList, new ElementIdGenerator(() => "edit" + bunch++), () => ({}), {
     captureTargets: true,
   })[1]
 }
@@ -103,6 +105,7 @@ describe("applyUpdatesAtomic", () => {
       "B",
     ])
     expect(result.ok && result.idList.at(start)).toEqual(editedIds.at(end))
+    expect(applyUpdatesAtomic(updates, current, { ...options, requireAnchor: true }).ok).toBe(false)
   })
 
   it("joins adjacent blocks with a separator and conflicts if another block intervened", () => {
@@ -226,5 +229,129 @@ describe("applyUpdatesAtomic", () => {
     })
     const result = applyUpdatesAtomic(updates, legacy, options)
     expect(result.ok && result.doc.nodeAt(from)?.marks).toEqual([highlight])
+  })
+})
+
+it("round-trips a seeded sequence of text edits through the update wire format", () => {
+  let state = before
+  let seed = 173
+  const next = (max: number) => {
+    seed = (Math.imul(1664525, seed) + 1013904223) >>> 0
+    return seed % max
+  }
+  let bunch = 0
+  const generator = new ElementIdGenerator(() => "batch" + bunch++)
+  const [id] = idsOf(state.doc, state.idList, "paragraph")
+  for (let i = 0; i < 100; i++) {
+    const content = Array.from({ length: next(24) }, () =>
+      text(["a", " ", "ß", "🥧", "<"][next(5)]!),
+    )
+    const tr = edit(state.doc, state.idList, { op: "replace", in: id, content })
+    const [ids, updates] = generateUpdates(tr, state.idList, generator, () => ({}), {
+      captureTargets: true,
+    })
+    const parsed = UpdateSchema.array().assert(JSON.parse(JSON.stringify(updates)))
+    const result = applyUpdatesAtomic(parsed, state, { ...options, requireAnchor: true })
+    if (!result.ok) throw new Error(result.reason)
+    expect(result.doc.eq(tr.doc)).toBe(true)
+    expect(result.idList.saveCompact()).toEqual(ids.saveCompact())
+    state = result
+  }
+})
+
+it("checks the whole match even when the diff only inserts punctuation", () => {
+  const [id] = idsOf(before.doc, before.idList, "paragraph")
+  const tr = edit(before.doc, before.idList, {
+    op: "replace",
+    in: id,
+    find: "pizza",
+    content: [text("pizza!")],
+  })
+  const batch = UpdateSchema.array().assert(JSON.parse(JSON.stringify(updatesFrom(tr))))
+  const unrelated = concurrent(
+    new Transform(before.doc).replaceWith(to + 1, to + 4, text("served")),
+  )
+  const replay = applyUpdatesAtomic(batch, unrelated, options)
+  expect(replay.ok && replay.doc.child(0).child(1).textContent).toBe("pizza! served")
+  const changed = concurrent(new Transform(before.doc).replaceWith(from, from + 1, text("P")))
+  expect(applyUpdatesAtomic(batch, changed, options).ok).toBe(false)
+  expect(applyUpdatesAtomic(batch, { ...before, doc: changed.doc }, options).ok).toBe(false)
+})
+
+describe("managed attributes", () => {
+  const owned = {
+    group: "block",
+    content: "text*",
+    managedBlockAttrs: ["owner"],
+    attrs: { owner: {} },
+  }
+  const local = new Schema({
+    nodes: {
+      doc: { content: "container+" },
+      container: { content: "block*" },
+      paragraph: owned,
+      heading: owned,
+      divider: { ...owned, content: "" },
+      stamp: { ...owned, content: "" },
+      text: {},
+    },
+  })
+  const reader = new Xml({
+    schema: local,
+    attrSchemas: {},
+    newBlockAttrs: () => ({ owner: "host" }),
+  })
+  const doc = local.node("doc", null, [
+    local.node("container", null, [
+      local.node("paragraph", { owner: "existing" }, local.text("abc")),
+      local.node("divider", { owner: "existing" }),
+    ]),
+  ])
+  const idList = IdList.new().insertAfter(null, { bunchId: "base", counter: 0 }, doc.content.size)
+  const [id] = idsOf(doc, idList, "paragraph", reader)
+  const policy = {
+    attributeSchema: () => undefined,
+    allowInitialAttribute: (node: Node) => node.attrs.owner === "host",
+  }
+  function batch(input: unknown) {
+    const tr = reader.edit(doc, idList, input)
+    return UpdateSchema.array().assert(JSON.parse(JSON.stringify(updatesFrom(tr, idList))))
+  }
+  it("allows host initialization and rejects forged initial values", () => {
+    const updates = batch({ op: "insert", at: "after", id, content: "<paragraph>new</paragraph>" })
+    const result = applyUpdatesAtomic(updates, { doc, idList }, policy)
+    expect(result.ok && result.doc.firstChild?.child(1).attrs.owner).toBe("host")
+    expect(
+      applyUpdatesAtomic(
+        updates,
+        { doc, idList },
+        { ...policy, allowInitialAttribute: () => false },
+      ).ok,
+    ).toBe(false)
+  })
+  it("distinguishes retyping a leaf from initializing its replacement", () => {
+    const [divider] = idsOf(doc, idList, "divider", reader)
+    const [container] = idsOf(doc, idList, "container", reader)
+    const retyped = batch({ op: "set", ids: [divider], type: "stamp" })
+    const replaced = batch({
+      op: "rewrite",
+      content: `<container id="${container}"><keep id="${id}"/><stamp/></container>`,
+    })
+    for (const [updates, owner] of [
+      [retyped, "existing"],
+      [replaced, "host"],
+    ] as const) {
+      const result = applyUpdatesAtomic(updates, { doc, idList }, policy)
+      expect(result.ok && result.doc.firstChild?.lastChild?.attrs.owner).toBe(owner)
+    }
+  })
+  it("preserves a nested block's owner through a retype without a host id", () => {
+    const updates = batch({ op: "set", ids: [id], type: "heading" })
+    const result = applyUpdatesAtomic(updates, { doc, idList }, policy)
+    expect(result.ok && result.doc.nodeAt(1)?.attrs.owner).toBe("existing")
+    const update = updates[0]!
+    if (update.type !== "replaceAround" || !update.slice) throw new Error("expected retype")
+    update.slice.content[0]!.attrs = { owner: "host" }
+    expect(applyUpdatesAtomic(updates, { doc, idList }, policy).ok).toBe(false)
   })
 })

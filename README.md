@@ -64,6 +64,25 @@ xml.edit(doc, idList, {
 `xml.edit` validates input against the configured schema and returns a ProseMirror transform or
 throws a `Refusal`, just like `edit`.
 
+Edit requests reject unknown fields, including extra keys in attribute entries.
+Set `NodeSpec.managedBlockAttrs` to the names of host-owned block attributes.
+XML omits these fields, rejects attempts to supply them, and preserves them on
+rewrite. Supply required values for new blocks through `newBlockAttrs`.
+
+Use `requireAnchor: true` with `applyUpdatesAtomic` to reject insertions
+whose anchor was deleted. With `captureTargets: true`, updates generated from
+replace and mark edits carry the original matched range and its content on
+the first step. Atomic replay checks these before applying the diff. Edits
+outside the match can still replay. Keep each batch intact and bind it to
+its originating document.
+
+For batches received from storage or another process, use `hasUpdateTargets`
+after parsing and supply `allowInitialAttribute(node, name)` to check the
+host's initial managed values. Without a policy the host trusts initial values.
+Retypes preserve existing managed attributes. Captured replacements compare
+the removed slice, including marks, and attribute changes compare only the
+field being written. A before insertion uses the following block as its anchor.
+
 ## Development
 
 `pnpm test` runs the tests against real ProseMirror and articulated. `pnpm lint` type checks,

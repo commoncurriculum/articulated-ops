@@ -1,4 +1,5 @@
 import { Refusal } from "../refusal"
+import { checkXmlCharacters, isXmlChar } from "./characters"
 
 export interface TextChunk {
   readonly text: string
@@ -55,6 +56,7 @@ interface Frame {
 
 /** Parses an XML 1.0 fragment strictly, keeping raw text distinct from `&#...;` and CDATA. */
 export function parseXml(source: string): XmlChild[] {
+  checkXmlCharacters(source)
   const len = source.length
   const root: Frame = { name: "", attributes: [], children: [] }
   const stack: Frame[] = [root]
@@ -268,15 +270,4 @@ function appendText(children: ParserChild[], text: string, escaped: boolean): vo
 
 function isXmlSpace(code: number): boolean {
   return code === 32 || code === 9 || code === 10 || code === 13
-}
-
-function isXmlChar(code: number): boolean {
-  return (
-    code === 0x9 ||
-    code === 0xa ||
-    code === 0xd ||
-    (code >= 0x20 && code <= 0xd7ff) ||
-    (code >= 0xe000 && code <= 0xfffd) ||
-    (code >= 0x10000 && code <= 0x10ffff)
-  )
 }

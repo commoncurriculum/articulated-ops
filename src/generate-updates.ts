@@ -14,6 +14,7 @@ import {
 } from "prosemirror-transform"
 
 import { captureTargetIds } from "./replay"
+import { EditTransform } from "./steps"
 import type { MarkJSON, ReplaceAroundRange, ReplaceRange, SliceJSON, Update } from "./updates"
 
 export class UpdateIdCountError extends Error {
@@ -43,25 +44,29 @@ export function generateUpdates<M extends object>(
     throw new UpdateIdCountError("IdList does not match the starting doc's length")
   }
 
+  const originalIds = idList
   const updates: (Update & M)[] = []
   for (let i = 0; i < tr.steps.length; i++) {
     const step = tr.steps[i]!
     if (step instanceof ReplaceStep && step.from === step.to && step.slice.size === 0) continue
-    const fields = metadata(step, tr.docs[i]!)
+    const doc = tr.docs[i]!
+    const fields = metadata(step, doc)
+    const intent = captureTargets && tr instanceof EditTransform ? tr.intent.get(step) : undefined
 
     if (step instanceof ReplaceStep) {
       const [newIdList, range] = generateReplaceRange(
         step.from,
         step.to,
         step.slice.size,
-        "forwards",
+        intent === "before" ? "backwards" : "forwards",
         idList,
         idGen,
       )
       updates.push({
         ...fields,
         type: "replace",
-        range: captureTargets ? captureReplacement(range, idList, step.from, step.to) : range,
+        ...(intent && { intent }),
+        range: captureTargets ? captureReplacement(range, doc, idList, step.from, step.to) : range,
         slice: sliceJSON(step.slice),
         // @ts-expect-error structure is missing from types
         structure: step.structure,
@@ -88,11 +93,12 @@ export function generateUpdates<M extends object>(
       updates.push({
         ...fields,
         type: "replaceAround",
+        ...(intent === "retype" && { intent }),
         leftRange: captureTargets
-          ? captureReplacement(leftRange, idList, step.from, step.gapFrom)
+          ? captureReplacement(leftRange, doc, idList, step.from, step.gapFrom)
           : leftRange,
         rightRange: captureTargets
-          ? captureReplacement(rightRange, idList, step.gapTo, step.to)
+          ? captureReplacement(rightRange, doc, idList, step.gapTo, step.to)
           : rightRange,
         slice: sliceJSON(step.slice),
         insert: step.insert,
@@ -125,6 +131,7 @@ export function generateUpdates<M extends object>(
         ...fields,
         type: "nodeAttr",
         elementId: idList.at(step.pos),
+        ...(captureTargets && { expected: doc.nodeAt(step.pos)!.attrs[step.attr] }),
         attr: step.attr,
         value: step.value,
       })
@@ -146,18 +153,29 @@ export function generateUpdates<M extends object>(
     }
   }
 
+  if (captureTargets && updates[0] && tr instanceof EditTransform && tr.matches.length) {
+    updates[0].matches = tr.matches.map(({ from, to }) => ({
+      ids: captureTargetIds(originalIds, from, to),
+      slice: sliceJSON(startDoc.slice(from, to))!,
+    }))
+  }
   return [idList, updates]
 }
 
 function captureReplacement<R extends ReplaceAroundRange>(
   range: R,
+  doc: Node,
   ids: IdList,
   from: number,
   to: number,
 ): R {
   return range.type === "insert" || range.type === "empty"
     ? range
-    : { ...range, targetIds: captureTargetIds(ids, from, to) }
+    : {
+        ...range,
+        expected: sliceJSON(doc.slice(from, to)),
+        targetIds: captureTargetIds(ids, from, to),
+      }
 }
 
 function generateReplaceAroundRange(

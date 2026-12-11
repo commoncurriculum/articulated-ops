@@ -13,6 +13,8 @@ import {
   Transform,
 } from "prosemirror-transform"
 
+import { deepEqual } from "./attrs"
+import { checkManagedAttrs, type AllowInitialAttribute } from "./managed-attrs"
 import { Refusal } from "./refusal"
 import type { ReplaceAroundRange, ReplaceRange, TargetIds, Update } from "./updates"
 
@@ -62,15 +64,27 @@ function replaceRange(
   range: ReplaceAroundRange,
   direction: Direction,
   ids: IdList,
+  doc: Node,
   strict: boolean,
+  requireAnchor = false,
 ): Range {
+  if (
+    strict &&
+    requireAnchor &&
+    (range.type === "insert" || range.type === "empty") &&
+    range.anchorId &&
+    !ids.has(range.anchorId)
+  )
+    throw new Refusal("insertion anchor no longer exists")
   if (range.type === "empty") {
     const pos = ids.cursorIndex(range.anchorId, direction === "forwards" ? "left" : "right")
     return [pos, pos]
   }
   const [from, to] = findReplaceRange(range, direction, ids)
-  if (strict && range.type !== "insert" && targetEnd(ids, from, range.targetIds) !== to) {
-    throw new Refusal()
+  if (strict && range.type !== "insert") {
+    if (targetEnd(ids, from, range.targetIds) !== to) throw new Refusal()
+    if (range.expected && !doc.slice(from, to).eq(Slice.fromJSON(doc.type.schema, range.expected)))
+      throw new Refusal("replacement content changed")
   }
   return [from, to]
 }
@@ -98,6 +112,8 @@ export function applyReplaceRange(
 }
 
 type ReplayOptions<U extends Update> = {
+  allowInitialAttribute?: AllowInitialAttribute
+  requireAnchor?: boolean
   allowReplace?: (update: U, doc: Node) => boolean
 }
 
@@ -115,21 +131,24 @@ function applyOne<U extends Update>(
       const slice = update.slice ? Slice.fromJSON(schema, update.slice) : Slice.empty
       const allowed = options.allowReplace?.(update, tr.doc) ?? true
       if (strict && !allowed) throw new Refusal()
-      if (update.type === "replace") {
-        const [from, to] = replaceRange(update.range, "forwards", ids, strict)
-        const applied =
-          allowed && applyStep(tr, new ReplaceStep(from, to, slice, update.structure), strict)
-        return applyReplaceRange(update.range, from, to, slice.size, "forwards", applied, ids)
+      const resolve = (range: ReplaceAroundRange, direction: Direction) =>
+        replaceRange(range, direction, ids, tr.doc, strict, options.requireAnchor)
+      const apply = (step: ReplaceStep | ReplaceAroundStep) => {
+        if (strict)
+          checkManagedAttrs(tr.doc, step, update.intent === "retype", options.allowInitialAttribute)
+        return allowed && applyStep(tr, step, strict)
       }
-      const [gapTo, to] = replaceRange(update.rightRange, "backwards", ids, strict)
-      const [from, gapFrom] = replaceRange(update.leftRange, "forwards", ids, strict)
-      const applied =
-        allowed &&
-        applyStep(
-          tr,
-          new ReplaceAroundStep(from, to, gapFrom, gapTo, slice, update.insert, update.structure),
-          strict,
-        )
+      if (update.type === "replace") {
+        const direction = update.intent === "before" ? "backwards" : "forwards"
+        const [from, to] = resolve(update.range, direction)
+        const applied = apply(new ReplaceStep(from, to, slice, update.structure))
+        return applyReplaceRange(update.range, from, to, slice.size, direction, applied, ids)
+      }
+      const [gapTo, to] = resolve(update.rightRange, "backwards")
+      const [from, gapFrom] = resolve(update.leftRange, "forwards")
+      const applied = apply(
+        new ReplaceAroundStep(from, to, gapFrom, gapTo, slice, update.insert, update.structure),
+      )
       ids = applyReplaceRange(
         update.rightRange,
         gapTo,
@@ -174,7 +193,17 @@ function applyOne<U extends Update>(
         return ids
       }
       if (update.type === "nodeAttr") {
-        if (strict) assertDeclaredAttr(tr.doc.nodeAt(pos), update.attr)
+        if (strict) {
+          const node = tr.doc.nodeAt(pos)
+          assertDeclaredAttr(node, update.attr)
+          if (
+            Object.hasOwn(update, "expected") &&
+            !deepEqual(node?.attrs[update.attr], update.expected)
+          )
+            throw new Refusal("attribute changed: " + update.attr)
+          if (node?.type.spec.managedBlockAttrs?.includes(update.attr))
+            throw new Refusal("Cannot change managed attribute " + update.attr)
+        }
         applyStep(tr, new AttrStep(pos, update.attr, update.value), strict)
       } else {
         const mark = Mark.fromJSON(schema, update.mark)
@@ -253,6 +282,13 @@ export function applyUpdatesAtomic<U extends Update>(
   checkIdCount(tr.doc, idList)
   for (const update of updates) {
     try {
+      for (const match of update.matches ?? []) {
+        const from = idList.indexOf(match.ids[0]!, "none")
+        const to = targetEnd(idList, from, match.ids)
+        if (!tr.doc.slice(from, to).eq(Slice.fromJSON(tr.doc.type.schema, match.slice))) {
+          throw new Refusal("matched content changed")
+        }
+      }
       idList = applyOne(update, tr, idList, true, options)
       checkIdCount(tr.doc, idList)
     } catch (error) {

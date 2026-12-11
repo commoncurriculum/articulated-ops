@@ -22,13 +22,24 @@ interface AttrContract {
 
 export type AttrContracts = ReadonlyMap<NodeType | MarkType, AttrContract>
 
+declare module "prosemirror-model" {
+  interface NodeSpec {
+    /** Block attributes owned by the host, omitted from XML and preserved on rewrite. */
+    managedBlockAttrs?: readonly string[]
+  }
+}
+
 export const ID_ATTRIBUTE = "id"
 
 /** A block's `id` in the XML is its ElementId, so a block attr named `id` is neither shown nor read. */
 function visibleSpecs(type: NodeType | MarkType): AttrSpecs {
   const specs = attrSpecs(type)
   if (!(type instanceof NodeType) || type.isInline) return specs
-  return Object.fromEntries(Object.entries(specs).filter(([name]) => name !== ID_ATTRIBUTE))
+  return Object.fromEntries(
+    Object.entries(specs).filter(
+      ([name]) => name !== ID_ATTRIBUTE && !type.spec.managedBlockAttrs?.includes(name),
+    ),
+  )
 }
 
 function visibleDefaults(type: NodeType | MarkType): Record<string, unknown> {

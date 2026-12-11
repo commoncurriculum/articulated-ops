@@ -1,3 +1,5 @@
+import { checkXmlCharacters } from "./characters"
+
 const ENTITIES: { readonly [char: string]: string } = {
   "&": "&amp;",
   "<": "&lt;",
@@ -7,6 +9,7 @@ const ENTITIES: { readonly [char: string]: string } = {
 }
 
 function escape(value: string, special: RegExp): string {
+  checkXmlCharacters(value)
   return value.replace(special, (char) => ENTITIES[char] ?? `&#${char.charCodeAt(0)};`)
 }
 
