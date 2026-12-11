@@ -3,7 +3,7 @@ import { IdList } from "articulated"
 import { Schema } from "prosemirror-model"
 import { describe, expect, it } from "vitest"
 
-import { edit, locateBlock } from "../src"
+import { edit, locateBlock, UpdateSchema } from "../src"
 import { blockToXml, toXml, trimXmlWhitespace, Xml } from "../src/xml"
 import {
   attrSchemas,
@@ -313,6 +313,49 @@ describe("whitespace and round-tripping", () => {
 })
 
 describe("Xml.edit", () => {
+  it("uses its configured attribute contract for XML edits and replay", () => {
+    const contracted = new Xml({
+      schema,
+      attrSchemas: {
+        ...attrSchemas,
+        heading: ark({ level: "1 <= number.integer <= 4" }),
+      },
+    })
+    const before = docWithIds(section("T", schema.nodes.heading.create({ level: 2 }, text("Hi"))))
+    const [id] = idsOf(before.doc, before.idList, "heading")
+    const pos = before.doc.resolve(1).posAtIndex(1)
+    const update = (level: number) =>
+      UpdateSchema.assert({
+        type: "nodeAttr",
+        elementId: before.idList.at(pos),
+        attr: "level",
+        value: level,
+      })
+
+    expect(
+      refused(() =>
+        contracted.edit(before.doc, before.idList, {
+          op: "set",
+          ids: [id],
+          attrs: [{ name: "level", value: "5" }],
+        }),
+      ),
+    ).toContain("heading: level")
+    expect(contracted.applyUpdatesAtomic([update(5)], before)).toMatchObject({
+      ok: false,
+      reason: expect.stringContaining("heading: level"),
+    })
+    const result = contracted.applyUpdatesAtomic([update(3)], before)
+    expect(result.ok && result.doc.nodeAt(pos)?.attrs.level).toBe(3)
+  })
+
+  it("refuses replay against a different schema", () => {
+    const foreignDoc = new Schema(schema.spec).nodeFromJSON(doc.toJSON())
+    expect(refused(() => xml.applyUpdatesAtomic([], { doc: foreignDoc, idList }))).toContain(
+      "document schema",
+    )
+  })
+
   it("keeps a paragraph with non-breaking spaces unchanged when its XML is copied back", () => {
     const { doc, idList } = docWithIds(section("T", paragraph(text("\u00a0Text\u00a0"))))
     const [id] = idsOf(doc, idList, "paragraph")

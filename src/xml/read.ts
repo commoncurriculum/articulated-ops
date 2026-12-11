@@ -15,8 +15,10 @@ import { own } from "../attrs"
 import { locateBlock, type Located } from "../ids"
 import { isBlockType, kindOf } from "../kind"
 import { Refusal } from "../refusal"
+import { applyUpdatesAtomic } from "../replay"
 import type { Keep, Rewrite } from "../rewrite"
 import { textBlocksIn } from "../text"
+import type { Update } from "../updates"
 import {
   type AttrContracts,
   type AttrSchema,
@@ -73,6 +75,22 @@ export class Xml {
     const parsed = this.parseEdit(input)
     if (parsed instanceof ark.errors) throw new Refusal(parsed.summary)
     return applyXmlEdit(this, this.contracts, doc, idList, parsed)
+  }
+
+  applyUpdatesAtomic<U extends Update>(
+    updates: readonly U[],
+    before: { doc: PMNode; idList: IdList },
+    options: {
+      allowReplace?: (update: U, doc: PMNode) => boolean
+    } = {},
+  ) {
+    if (before.doc.type.schema !== this.schema) {
+      throw new Refusal("the document schema does not match the XML schema")
+    }
+    return applyUpdatesAtomic(updates, before, {
+      ...options,
+      attributeSchema: (type) => this.contracts.get(type)?.validate,
+    })
   }
 
   write(doc: PMNode, idList: IdList): string {

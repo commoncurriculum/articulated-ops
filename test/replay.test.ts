@@ -103,7 +103,7 @@ describe("XML edits replay after serialization", () => {
     expect(wire.length).toBeGreaterThan(0)
     expect(wire.every(hasUpdateTargets)).toBe(true)
 
-    const result = applyUpdatesAtomic(wire, base, options)
+    const result = xml.applyUpdatesAtomic(wire, base)
     if (!result.ok) throw new Error(result.reason || "update conflict")
     expect(result.doc.toJSON()).toEqual(tr.doc.toJSON())
     expect(result.idList.saveCompact()).toEqual(ids.saveCompact())
