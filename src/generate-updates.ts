@@ -14,7 +14,7 @@ import {
 } from "prosemirror-transform"
 
 import { captureTargetIds } from "./replay"
-import type { MarkJSON, ReplaceRange, SliceJSON, Update } from "./updates"
+import type { MarkJSON, ReplaceAroundRange, ReplaceRange, SliceJSON, Update } from "./updates"
 
 export class UpdateIdCountError extends Error {
   constructor(
@@ -69,7 +69,7 @@ export function generateUpdates<M extends object>(
       idList = newIdList
     } else if (step instanceof ReplaceAroundStep) {
       // Process the replacements in reverse order so we don't need to transform positions.
-      const [newIdList1, rightRange] = generateReplaceRange(
+      const [newIdList1, rightRange] = generateReplaceAroundRange(
         step.gapTo,
         step.to,
         step.slice.size - step.insert,
@@ -77,7 +77,7 @@ export function generateUpdates<M extends object>(
         idList,
         idGen,
       )
-      const [newIdList2, leftRange] = generateReplaceRange(
+      const [newIdList2, leftRange] = generateReplaceAroundRange(
         step.from,
         step.gapFrom,
         step.insert,
@@ -149,13 +149,32 @@ export function generateUpdates<M extends object>(
   return [idList, updates]
 }
 
-function captureReplacement(
-  range: ReplaceRange,
+function captureReplacement<R extends ReplaceAroundRange>(
+  range: R,
   ids: IdList,
   from: number,
   to: number,
-): ReplaceRange {
-  return range.type === "insert" ? range : { ...range, targetIds: captureTargetIds(ids, from, to) }
+): R {
+  return range.type === "insert" || range.type === "empty"
+    ? range
+    : { ...range, targetIds: captureTargetIds(ids, from, to) }
+}
+
+function generateReplaceAroundRange(
+  from: number,
+  to: number,
+  sliceSize: number,
+  mode: "forwards" | "backwards",
+  idList: IdList,
+  idGen: ElementIdGenerator,
+): [IdList, ReplaceAroundRange] {
+  if (from === to && sliceSize === 0) {
+    return [
+      idList,
+      { type: "empty", anchorId: idList.cursorAt(from, mode === "forwards" ? "left" : "right") },
+    ]
+  }
+  return generateReplaceRange(from, to, sliceSize, mode, idList, idGen)
 }
 
 function sliceJSON(slice: Slice): SliceJSON | undefined {

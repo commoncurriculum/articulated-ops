@@ -1,6 +1,6 @@
 import { ElementIdGenerator } from "articulated"
-import { Slice } from "prosemirror-model"
-import { AddMarkStep, ReplaceStep, Transform } from "prosemirror-transform"
+import { Fragment, Slice } from "prosemirror-model"
+import { AddMarkStep, ReplaceAroundStep, ReplaceStep, Transform } from "prosemirror-transform"
 import { describe, expect, it } from "vitest"
 
 import { applyUpdatesAtomic, captureTargetIds, edit, generateUpdates, UpdateSchema } from "../src"
@@ -51,6 +51,27 @@ describe("generateUpdates", () => {
 })
 
 describe("applyUpdatesAtomic", () => {
+  it.each([0, 1])("replays a ReplaceAroundStep with an empty leg at insert=%i", (insert) => {
+    const start = from + 1
+    const end = to - 1
+    const splice = new Slice(Fragment.from(text("!")), 0, 0)
+    const tr = new Transform(before.doc).step(
+      new ReplaceAroundStep(start, end, start, end, splice, insert),
+    )
+    const [update] = updatesFrom(tr)
+    expect(update.type).toBe("replaceAround")
+    if (update.type !== "replaceAround") throw new Error("expected a ReplaceAroundStep update")
+    const empty = insert === 0 ? update.leftRange : update.rightRange
+    expect(empty.type).toBe("empty")
+    const result = applyUpdatesAtomic(
+      [UpdateSchema.assert(JSON.parse(JSON.stringify(update)))],
+      before,
+      options,
+    )
+    expect(result.ok && result.doc.eq(tr.doc)).toBe(true)
+    expect(result.ok && result.idList.length).toBe(tr.doc.content.size)
+  })
+
   it("merges disjoint replacements against the same original document", () => {
     const current = concurrent(new Transform(before.doc).replaceWith(from, to, text("pasta")))
     const updates = updatesFrom(

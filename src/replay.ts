@@ -14,7 +14,7 @@ import {
 } from "prosemirror-transform"
 
 import { Refusal } from "./refusal"
-import type { ReplaceRange, TargetIds, Update } from "./updates"
+import type { ReplaceAroundRange, ReplaceRange, TargetIds, Update } from "./updates"
 
 type Range = [from: number, to: number]
 type Direction = "forwards" | "backwards"
@@ -59,11 +59,15 @@ export function findReplaceRange(range: Replacement, mode: Direction, idList: Id
 }
 
 function replaceRange(
-  range: ReplaceRange,
+  range: ReplaceAroundRange,
   direction: Direction,
   ids: IdList,
   strict: boolean,
 ): Range {
+  if (range.type === "empty") {
+    const pos = ids.cursorIndex(range.anchorId, direction === "forwards" ? "left" : "right")
+    return [pos, pos]
+  }
   const [from, to] = findReplaceRange(range, direction, ids)
   if (strict && range.type !== "insert" && targetEnd(ids, from, range.targetIds) !== to) {
     throw new Refusal()
@@ -72,7 +76,7 @@ function replaceRange(
 }
 
 export function applyReplaceRange(
-  range: ReplaceRange,
+  range: ReplaceAroundRange,
   from: number,
   to: number,
   sliceSize: number,
@@ -80,6 +84,7 @@ export function applyReplaceRange(
   success: boolean,
   idList: IdList,
 ): IdList {
+  if (range.type === "empty") return idList
   if (success) idList = idList.deleteRange(from, to)
   if (range.type === "delete") return idList
 

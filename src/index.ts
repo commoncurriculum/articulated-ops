@@ -10,4 +10,10 @@ export {
   replayUpdates,
 } from "./replay"
 export { OBJECT_CHARACTER } from "./text"
-export { UpdateSchema, type MarkJSON, type ReplaceRange, type SliceJSON } from "./updates"
+export {
+  hasUpdateTargets,
+  UpdateSchema,
+  type MarkJSON,
+  type ReplaceRange,
+  type SliceJSON,
+} from "./updates"

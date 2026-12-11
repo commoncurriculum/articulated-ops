@@ -143,7 +143,10 @@ function insertions(update: Update): { range: ReplaceRange; mode: Mode; count: n
             },
           ]
         : []
-  return all.filter(({ range }) => range.type !== "delete")
+  return all.filter(
+    (item): item is typeof item & { range: ReplaceRange } =>
+      item.range.type !== "empty" && item.range.type !== "delete",
+  )
 }
 
 function newIdOf(range: ReplaceRange): ElementId {

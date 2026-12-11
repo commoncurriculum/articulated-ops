@@ -37,6 +37,13 @@ export const ReplaceRangeSchema = ark.or(
 
 export type ReplaceRange = typeof ReplaceRangeSchema.infer
 
+const ReplaceAroundRangeSchema = ReplaceRangeSchema.or({
+  type: "'empty'",
+  anchorId: ElementIdSchema.or("null"),
+})
+
+export type ReplaceAroundRange = typeof ReplaceAroundRangeSchema.infer
+
 const NodeJSONSchema = ark({ "[string]": "unknown" })
 
 /** Slice.toJSON(); an empty slice is left out. */
@@ -74,8 +81,8 @@ export const UpdateSchema = ark.or(
    */
   {
     type: "'replaceAround'",
-    leftRange: ReplaceRangeSchema,
-    rightRange: ReplaceRangeSchema,
+    leftRange: ReplaceAroundRangeSchema,
+    rightRange: ReplaceAroundRangeSchema,
     "slice?": SliceJSONSchema.or("undefined"),
     insert: "number.integer >= 0",
     "structure?": "boolean | undefined",
@@ -114,3 +121,20 @@ export const UpdateSchema = ark.or(
 export type Update = typeof UpdateSchema.infer
 export type SliceJSON = typeof SliceJSONSchema.infer
 export type MarkJSON = typeof MarkJSONSchema.infer
+
+function hasReplacementTargets(range: ReplaceAroundRange): boolean {
+  return range.type === "empty" || range.type === "insert" || !!range.targetIds?.length
+}
+
+export function hasUpdateTargets(update: Update): boolean {
+  switch (update.type) {
+    case "changeMark":
+      return !!update.targetIds?.length
+    case "replace":
+      return hasReplacementTargets(update.range)
+    case "replaceAround":
+      return hasReplacementTargets(update.leftRange) && hasReplacementTargets(update.rightRange)
+    default:
+      return true
+  }
+}
