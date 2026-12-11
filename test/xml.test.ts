@@ -4,7 +4,7 @@ import { Schema } from "prosemirror-model"
 import { describe, expect, it } from "vitest"
 
 import { edit, locateBlock } from "../src"
-import { blockToXml, toXml, Xml } from "../src/xml"
+import { blockToXml, toXml, trimXmlWhitespace, Xml } from "../src/xml"
 import {
   attrSchemas,
   docWithIds,
@@ -153,6 +153,11 @@ describe("Xml.write", () => {
 })
 
 describe("whitespace and round-tripping", () => {
+  it("trims XML whitespace and preserves non-breaking spaces and character references", () => {
+    expect(trimXmlWhitespace(" \t\r\n")).toBe("")
+    expect(trimXmlWhitespace("\r\n\t\u00a0text&#32; \n")).toBe("\u00a0text&#32;")
+  })
+
   it("reads inline text verbatim, and trims raw edge pretty-print newlines on non-pre blocks", () => {
     const inline = xml.inline(' a\n   <bold>b</bold> <mention name="Ada"/> ', paragraph())
     expect(inline.map((node) => node.toJSON())).toEqual([
