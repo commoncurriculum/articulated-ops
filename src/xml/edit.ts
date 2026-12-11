@@ -6,7 +6,6 @@ import { Transform } from "prosemirror-transform"
 import { edit, replaceText, setBlocks } from "../edit"
 import { isBlockType } from "../kind"
 import { type AttrContracts, readAttributes, readCompleteAttrs } from "./attributes"
-import { trimXmlWhitespace } from "./escape"
 import type { Xml } from "./read"
 
 const PositiveInt = ark("number.integer >= 1")
@@ -101,13 +100,7 @@ export function applyXmlEdit(
         new Transform(doc),
         idList,
         { in: within, find: find === undefined ? undefined : xml.find(find), nth },
-        (node) =>
-          xml.inline(
-            find === undefined && node.type.whitespace !== "pre"
-              ? trimXmlWhitespace(content)
-              : content,
-            node,
-          ),
+        (node) => xml.inline(content, node, { trim: find === undefined }),
       )
     }
     case "set": {

@@ -84,10 +84,10 @@ export class Xml {
   }
 
   /** Inline content to go into `within`, a text block or the text blocks inside it. */
-  inline(source: string, within: PMNode): PMNode[] {
+  inline(source: string, within: PMNode, { trim = false }: { trim?: boolean } = {}): PMNode[] {
     const holders = new Set(textBlocksIn(within).map(({ block }) => block.type))
     return readInline(this.inlineCtx, parseXml(source), {
-      trim: false,
+      trim: trim && within.type.whitespace !== "pre",
       existing: within.content,
       holders: [...holders],
     })

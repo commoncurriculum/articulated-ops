@@ -313,6 +313,17 @@ describe("whitespace and round-tripping", () => {
 })
 
 describe("Xml.edit", () => {
+  it("preserves single-line spaces and trims pretty-print edges in whole-block replacements", () => {
+    const [id] = idsOf(doc, idList, "paragraph")
+    const replace = (content: string) =>
+      xml.edit(doc, idList, { op: "replace", in: id, content }).doc.child(0).child(1).textContent
+
+    expect(replace("  hello  ")).toBe("  hello  ")
+    expect(replace("   ")).toBe("   ")
+    expect(replace("\n  hello  \n")).toBe("hello")
+    expect(replace("\n  &#32;hello&#32;  \n")).toBe(" hello ")
+  })
+
   it("refuses to edit a document from a different schema", () => {
     const foreignDoc = new Schema(schema.spec).nodeFromJSON(doc.toJSON())
     const [id] = idsOf(doc, idList, "paragraph")
