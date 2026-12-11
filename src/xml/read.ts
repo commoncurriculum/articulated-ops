@@ -9,12 +9,11 @@ import {
   type NodeType,
   type Schema,
 } from "prosemirror-model"
-import { Transform } from "prosemirror-transform"
+import type { Transform } from "prosemirror-transform"
 
 import { own } from "../attrs"
-import { edit, replaceText, setBlocks } from "../edit"
 import { locateBlock, type Located } from "../ids"
-import { kindOf } from "../kind"
+import { isBlockType, kindOf } from "../kind"
 import { Refusal } from "../refusal"
 import type { Keep, Rewrite } from "../rewrite"
 import { textBlocksIn } from "../text"
@@ -27,8 +26,7 @@ import {
   readCompleteAttrs,
   readRewriteAttrs,
 } from "./attributes"
-import { toOp, xmlEditSchema } from "./edit"
-import { trimXmlWhitespace } from "./escape"
+import { applyXmlEdit, xmlEditSchema } from "./edit"
 import {
   childElements,
   createNode,
@@ -70,36 +68,11 @@ export class Xml {
   }
 
   edit(doc: PMNode, idList: IdList, input: unknown): Transform {
+    if (doc.type.schema !== this.schema)
+      throw new Refusal("the document schema does not match the XML schema")
     const parsed = this.parseEdit(input)
     if (parsed instanceof ark.errors) throw new Refusal(parsed.summary)
-    if (parsed.op === "replace") {
-      const { find, content } = parsed
-      return replaceText(
-        new Transform(doc),
-        idList,
-        { ...parsed, find: find === undefined ? undefined : this.find(find) },
-        (node) =>
-          this.inline(
-            find === undefined && node.type.whitespace !== "pre"
-              ? trimXmlWhitespace(content)
-              : content,
-            node,
-          ),
-      )
-    }
-    if (parsed.op === "set") {
-      const { ids, type, attrs = [] } = parsed
-      return setBlocks(
-        new Transform(doc),
-        idList,
-        ids.map((id) => ({ id, type, attrs })),
-        (entries, target, base, retype) =>
-          retype
-            ? readCompleteAttrs(entries, target, this.contracts, base)
-            : readAttributes(entries, target, this.contracts, base),
-      )
-    }
-    return edit(doc, idList, toOp(this, doc, idList, parsed))
+    return applyXmlEdit(this, this.contracts, doc, idList, parsed)
   }
 
   write(doc: PMNode, idList: IdList): string {
@@ -195,7 +168,7 @@ export class Xml {
   /** A type a block can have: not inline, and not the doc. */
   blockType(name: string): NodeType | undefined {
     const type = own(this.schema.nodes, name)
-    return type && !type.isInline && type !== this.schema.topNodeType ? type : undefined
+    return type && isBlockType(type) ? type : undefined
   }
 
   attributes(

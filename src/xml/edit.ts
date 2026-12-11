@@ -1,8 +1,12 @@
 import { type as ark } from "arktype"
 import type { IdList } from "articulated"
 import type { Node as PMNode, Schema } from "prosemirror-model"
+import { Transform } from "prosemirror-transform"
 
-import type { Op } from "../edit"
+import { edit, replaceText, setBlocks } from "../edit"
+import { isBlockType } from "../kind"
+import { type AttrContracts, readAttributes, readCompleteAttrs } from "./attributes"
+import { trimXmlWhitespace } from "./escape"
 import type { Xml } from "./read"
 
 const PositiveInt = ark("number.integer >= 1")
@@ -13,7 +17,7 @@ const NonEmptyIds = ark("string[] >= 1")
 
 export function xmlEditSchema(schema: Schema) {
   const blockTypeNames = Object.values(schema.nodes)
-    .filter((node) => !node.isInline && node !== schema.topNodeType)
+    .filter(isBlockType)
     .map((node) => node.name)
   const markNames = Object.keys(schema.marks)
 
@@ -82,33 +86,65 @@ export function xmlEditSchema(schema: Schema) {
 export type XmlEdit = ReturnType<typeof xmlEditSchema>["inferIn"]
 type ParsedXmlEdit = ReturnType<typeof xmlEditSchema>["infer"]
 
-export function toOp(
+export function applyXmlEdit(
   xml: Xml,
+  contracts: AttrContracts,
   doc: PMNode,
   idList: IdList,
-  input: Exclude<ParsedXmlEdit, { op: "replace" | "set" }>,
-): Op {
+  input: ParsedXmlEdit,
+): Transform {
   const { op } = input
   switch (op) {
+    case "replace": {
+      const { in: within, find, content, nth } = input
+      return replaceText(
+        new Transform(doc),
+        idList,
+        { in: within, find: find === undefined ? undefined : xml.find(find), nth },
+        (node) =>
+          xml.inline(
+            find === undefined && node.type.whitespace !== "pre"
+              ? trimXmlWhitespace(content)
+              : content,
+            node,
+          ),
+      )
+    }
+    case "set": {
+      const { ids, type, attrs = [] } = input
+      return setBlocks(
+        new Transform(doc),
+        idList,
+        ids.map((id) => ({ id, type, attrs })),
+        (entries, target, base, retype) =>
+          retype
+            ? readCompleteAttrs(entries, target, contracts, base)
+            : readAttributes(entries, target, contracts, base),
+      )
+    }
     case "mark": {
       const { in: within, find, action, mark, attrs = [], nth } = input
       const found = { op, in: within, find: xml.find(find), nth } as const
-      return action === "remove"
-        ? { ...found, action, type: mark }
-        : { ...found, action, mark: xml.mark(mark, attrs) }
+      return edit(
+        doc,
+        idList,
+        action === "remove"
+          ? { ...found, action, type: mark }
+          : { ...found, action, mark: xml.mark(mark, attrs) },
+      )
     }
     case "insert": {
       const { at, id, content } = input
-      return { op, at, id, content: xml.blocks(content) }
+      return edit(doc, idList, { op, at, id, content: xml.blocks(content) })
     }
     case "split": {
       const { before, into } = input
-      return { op, before, into: xml.splitInto(into) }
+      return edit(doc, idList, { op, before, into: xml.splitInto(into) })
     }
     case "rewrite":
-      return { op, nodes: xml.rewrite(input.content, doc, idList) }
+      return edit(doc, idList, { op, nodes: xml.rewrite(input.content, doc, idList) })
     case "delete":
     case "join":
-      return input
+      return edit(doc, idList, input)
   }
 }

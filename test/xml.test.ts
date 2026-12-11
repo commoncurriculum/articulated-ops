@@ -313,6 +313,14 @@ describe("whitespace and round-tripping", () => {
 })
 
 describe("Xml.edit", () => {
+  it("refuses to edit a document from a different schema", () => {
+    const foreignDoc = new Schema(schema.spec).nodeFromJSON(doc.toJSON())
+    const [id] = idsOf(doc, idList, "paragraph")
+    expect(refused(() => xml.edit(foreignDoc, idList, { op: "delete", ids: [id] }))).toContain(
+      "document schema",
+    )
+  })
+
   it("decodes a replacement in the block that matched a container search", () => {
     const code = schema.nodes.code.create(null, schema.text("original"))
     const { doc, idList } = docWithIds(section("Card", code, paragraph(text("ordinary prose"))))
