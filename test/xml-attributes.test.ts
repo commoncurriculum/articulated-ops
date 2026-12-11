@@ -242,20 +242,26 @@ describe("attributes and Standard Schema contracts", () => {
         ),
       )
 
-    expect(refusedAttrs([["id", "x"]])).toBe('<section> has no attribute "id"')
-    expect(refusedAttrs([["__proto__", "x"]])).toBe('<section> has no attribute "__proto__"')
+    expect(refusedAttrs([["id", "x"]])).toBe("section: id must be removed")
+    expect(refusedAttrs([["__proto__", "x"]])).toBe("section: __proto__ must be removed")
     expect(refusedAttrs([["owner", '{"id":"x","since":"soon"}']])).toBe(
-      "section owner.since: must be a number",
+      "section: owner.since must be a number",
     )
-    expect(refusedAttrs([["owner", "{bad"]])).toBe("section owner: must be a JSON string")
+    expect(refusedAttrs([["owner", "{bad"]])).toBe("section: owner must be a JSON string")
+    expect(
+      refusedAttrs([
+        ["owner", "{bad"],
+        ["owner", '{"id":"x"}'],
+      ]),
+    ).toBe('duplicate attribute "owner" on <section>')
     expect(refusedAttrs([["level", "high"]], schema.nodes.heading)).toBe(
-      "heading level: must be a JSON string",
+      "heading: level must be a JSON string",
     )
     expect(refusedAttrs([["level", '"high"']], schema.nodes.heading)).toBe(
-      "heading level: must be a number",
+      "heading: level must be a number",
     )
     expect(refusedAttrs([["tags", "a"]], schema.nodes.paragraph)).toBe(
-      "paragraph tags: must be a JSON string",
+      "paragraph: tags must be a JSON string",
     )
   })
 
@@ -288,7 +294,7 @@ describe("attributes and Standard Schema contracts", () => {
       refused(() =>
         strictXml.attributes([{ name: "priority", value: "false" }], strict.nodes.item),
       ),
-    ).toBe("item priority: must be a number")
+    ).toBe("item: priority must be a number")
   })
 
   it("supports custom Standard Schema objects and rejects async validators", () => {
@@ -330,9 +336,9 @@ describe("attributes and Standard Schema contracts", () => {
 
     const [built] = customXml.blocks('<box tag="math" count="4">x</box>')
     expect(built!.attrs).toEqual({ tag: "math", count: 4 })
-    expect(refused(() => customXml.blocks('<box tag="a">x</box>'))).toBe("box tag: too short")
+    expect(refused(() => customXml.blocks('<box tag="a">x</box>'))).toBe("box: tag: too short")
     expect(refused(() => customXml.blocks('<box count="-1">x</box>'))).toBe(
-      "box count: must be non-negative",
+      "box: count: must be non-negative",
     )
 
     const asyncSchema: AttrSchema = {
@@ -355,7 +361,7 @@ describe("attributes and Standard Schema contracts", () => {
     })
     const asyncXml = new Xml({ schema: asyncOne, attrSchemas: { box: asyncSchema } })
     expect(() => asyncXml.blocks("<box>x</box>")).toThrow(
-      "attrSchema for <box> must validate synchronously",
+      "Standard Schema definitions must validate synchronously",
     )
   })
 
@@ -372,7 +378,7 @@ describe("attributes and Standard Schema contracts", () => {
       attrSchemas: { p: ark({ code: "string >= 5" }) },
     })
     expect(refused(() => codeXml.blocks('<p code="42">x</p>'))).toBe(
-      "p code: must be at least 5 characters",
+      "p: code must be at least 5 characters",
     )
   })
 
@@ -651,10 +657,10 @@ describe("attributes and Standard Schema contracts", () => {
     )
 
     expect(refused(() => arkXml.blocks('<card level="5">x</card>'))).toBe(
-      "card level: must be at most 4",
+      "card: level must be at most 4",
     )
     expect(refused(() => arkXml.blocks('<card range=\'{"start":9,"end":2}\'>x</card>'))).toContain(
-      "card range:",
+      "card: range",
     )
 
     const normalizingSchema = new Schema({
