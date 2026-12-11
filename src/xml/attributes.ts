@@ -44,7 +44,7 @@ const OBJECT_TYPE = ark.object.as<Record<string, unknown>>()
 const TEXT_ATTR_TYPE = ark("string | null | undefined")
 const JSON_VALUE = ark.keywords.string.json.parse
 function attributeDecoder(fields: Record<string, unknown>): Type<Record<string, unknown>> {
-  return ark.raw({ "+": "reject", ...fields }).as<Record<string, unknown>>()
+  return ark.raw(fields).onUndeclaredKey("reject").as<Record<string, unknown>>()
 }
 
 const NO_ATTRS = attributeDecoder({})
