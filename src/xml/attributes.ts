@@ -132,7 +132,12 @@ function parseAttributes(
   contracts: AttrContracts,
 ): Record<string, unknown> {
   const input: Record<string, string> = Object.create(null)
-  for (const { name, value } of attributes) input[name] = value
+  for (const { name, value } of attributes) {
+    if (Object.hasOwn(input, name)) {
+      throw new Refusal(`duplicate attribute "${name}" on <${type.name}>`)
+    }
+    input[name] = value
+  }
 
   let decode = contracts.get(type)?.decode
   if (!decode) {

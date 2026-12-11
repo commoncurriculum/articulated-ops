@@ -248,6 +248,12 @@ describe("attributes and Standard Schema contracts", () => {
       "section: owner.since must be a number",
     )
     expect(refusedAttrs([["owner", "{bad"]])).toBe("section: owner must be a JSON string")
+    expect(
+      refusedAttrs([
+        ["owner", "{bad"],
+        ["owner", '{"id":"x"}'],
+      ]),
+    ).toBe('duplicate attribute "owner" on <section>')
     expect(refusedAttrs([["level", "high"]], schema.nodes.heading)).toBe(
       "heading: level must be a JSON string",
     )
