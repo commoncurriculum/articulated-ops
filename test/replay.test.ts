@@ -1,9 +1,18 @@
+import { type as ark } from "arktype"
 import { ElementIdGenerator } from "articulated"
 import { Fragment, Slice } from "prosemirror-model"
 import { AddMarkStep, ReplaceAroundStep, ReplaceStep, Transform } from "prosemirror-transform"
 import { describe, expect, it } from "vitest"
 
-import { applyUpdatesAtomic, captureTargetIds, edit, generateUpdates, UpdateSchema } from "../src"
+import {
+  applyUpdatesAtomic,
+  captureTargetIds,
+  edit,
+  generateUpdates,
+  hasUpdateTargets,
+  UpdateSchema,
+} from "../src"
+import type { XmlEdit } from "../src/xml"
 import {
   applyTransform,
   attrSchemas,
@@ -13,6 +22,7 @@ import {
   schema,
   section,
   text,
+  xml,
 } from "./support"
 
 const before = docWithIds(section("T", paragraph(text("pizza cut"))))
@@ -34,8 +44,13 @@ function concurrent(tr: Transform) {
   return { doc: tr.doc, idList: applyTransform(before.idList, tr, "concurrent") }
 }
 
+function editIdGenerator() {
+  let next = 0
+  return new ElementIdGenerator(() => `edit-${next++}`)
+}
+
 function updatesFrom(tr: Transform, idList = before.idList) {
-  return generateUpdates(tr, idList, new ElementIdGenerator(() => "edit"), () => ({}), {
+  return generateUpdates(tr, idList, editIdGenerator(), () => ({}), {
     captureTargets: true,
   })[1]
 }
@@ -47,6 +62,51 @@ describe("generateUpdates", () => {
     expect(generateUpdates(tr, before.idList, idGen, () => ({}), { captureTargets: true })).toEqual(
       [before.idList, []],
     )
+  })
+})
+
+describe("XML edits replay after serialization", () => {
+  const base = docWithIds(section("T", paragraph(text("pizza cut")), paragraph(text("serve"))))
+  const [container] = idsOf(base.doc, base.idList, "section")
+  const [title] = idsOf(base.doc, base.idList, "title")
+  const [first, second] = idsOf(base.doc, base.idList, "paragraph")
+  const edits: [string, XmlEdit][] = [
+    ["replace", { op: "replace", in: first, find: "pizza", content: "<bold>pasta</bold>" }],
+    ["mark", { op: "mark", in: first, find: "pizza", action: "add", mark: "bold" }],
+    [
+      "set attributes",
+      { op: "set", ids: [container], attrs: [{ name: "owner", value: '{"id":"abc"}' }] },
+    ],
+    ["retype", { op: "set", ids: [first], type: "heading" }],
+    [
+      "insert",
+      { op: "insert", id: container, at: "start", content: "<paragraph>Prepare.</paragraph>" },
+    ],
+    ["delete", { op: "delete", ids: [second] }],
+    ["split", { op: "split", before: second, into: "<section><title>Next</title></section>" }],
+    ["join", { op: "join", first, second, separator: " / " }],
+    [
+      "rewrite",
+      {
+        op: "rewrite",
+        content: `<section id="${container}"><keep id="${title}"/><paragraph id="${first}"><bold>pizza</bold> baked</paragraph><paragraph>Enjoy.</paragraph></section>`,
+      },
+    ],
+  ]
+
+  it.each(edits)("%s preserves the locally edited document and ID state", (_, request) => {
+    const tr = xml.edit(base.doc, base.idList, request)
+    const [ids, updates] = generateUpdates(tr, base.idList, editIdGenerator(), () => ({}), {
+      captureTargets: true,
+    })
+    const wire = UpdateSchema.array().assert(JSON.parse(JSON.stringify(updates)))
+    expect(wire.length).toBeGreaterThan(0)
+    expect(wire.every(hasUpdateTargets)).toBe(true)
+
+    const result = applyUpdatesAtomic(wire, base, options)
+    if (!result.ok) throw new Error(result.reason || "update conflict")
+    expect(result.doc.toJSON()).toEqual(tr.doc.toJSON())
+    expect(result.idList.saveCompact()).toEqual(ids.saveCompact())
   })
 })
 
@@ -87,13 +147,9 @@ describe("applyUpdatesAtomic", () => {
     const start = parent.posAtIndex(1)
     const end = parent.posAtIndex(2)
     const tr = new Transform(base.doc).insert(end, paragraph(text("C")))
-    const [editedIds, updates] = generateUpdates(
-      tr,
-      base.idList,
-      new ElementIdGenerator(() => "edit"),
-      () => ({}),
-      { captureTargets: true },
-    )
+    const [editedIds, updates] = generateUpdates(tr, base.idList, editIdGenerator(), () => ({}), {
+      captureTargets: true,
+    })
     const deleted = new Transform(base.doc).delete(start, end)
     const current = { doc: deleted.doc, idList: applyTransform(base.idList, deleted, "concurrent") }
     const result = applyUpdatesAtomic(updates, current, options)
@@ -168,6 +224,38 @@ describe("applyUpdatesAtomic", () => {
     expect(result.ok && result.doc.nodeAt(from)?.marks[0]?.type.name).toBe("bold")
   })
 
+  it("rejects undeclared attributes but permits a declared no-op", () => {
+    const nodeAttr = { type: "nodeAttr", elementId: before.idList.at(from - 1), value: [] }
+    const updates = [
+      UpdateSchema.assert({ ...nodeAttr, attr: "missing" }),
+      UpdateSchema.assert({ type: "docAttr", attr: "missing", value: false }),
+    ]
+    for (const update of updates) {
+      expect(applyUpdatesAtomic([update], before, options)).toMatchObject({
+        ok: false,
+        update,
+        reason: expect.stringContaining('has no attribute "missing"'),
+      })
+    }
+    const noOp = UpdateSchema.assert({ ...nodeAttr, attr: "tags" })
+    const result = applyUpdatesAtomic([noOp], before, options)
+    expect(result.ok && result.doc.eq(before.doc)).toBe(true)
+    expect(result.ok && result.idList).toBe(before.idList)
+  })
+
+  it.each([
+    ["replace", { op: "replace", find: "pizza", content: "pasta" }],
+    ["retype", { op: "set", type: "heading" }],
+  ] as const)("rejects %s after the target block was deleted", (_, request) => {
+    const [block] = idsOf(before.doc, before.idList, "paragraph")
+    const tr = xml.edit(before.doc, before.idList, { ...request, ids: [block], in: block })
+    const pos = from - 1
+    const current = concurrent(
+      new Transform(before.doc).delete(pos, pos + before.doc.nodeAt(pos)!.nodeSize),
+    )
+    expect(applyUpdatesAtomic(updatesFrom(tr), current, options)).toMatchObject({ ok: false })
+  })
+
   it("does not return a partially applied document when a changed attribute is invalid", () => {
     const update = UpdateSchema.assert({
       type: "nodeAttr",
@@ -180,6 +268,23 @@ describe("applyUpdatesAtomic", () => {
       reason: "paragraph: tags must be an array",
     })
     expect(before.doc.nodeAt(from)?.marks).toEqual([])
+  })
+
+  it("rejects stored attribute values that only pass after filling in defaults", () => {
+    const update = UpdateSchema.assert({
+      type: "nodeAttr",
+      elementId: before.idList.at(0),
+      attr: "owner",
+      value: { id: "abc" },
+    })
+    const sectionAttrs = ark({ owner: { id: "string", label: "string = ''" } })
+    const result = applyUpdatesAtomic([update], before, {
+      attributeSchema: (type) => (type.name === "section" ? sectionAttrs : undefined),
+    })
+    expect(result).toMatchObject({
+      ok: false,
+      reason: expect.stringContaining("owner.label must be a string"),
+    })
   })
 
   it("rejects a deserialized slice with invalid nested content", () => {
@@ -204,7 +309,7 @@ describe("applyUpdatesAtomic", () => {
       section("T", paragraph(schema.text("pizza", [highlight]), text(" cut"))),
     )
     const tr = new Transform(legacy.doc).step(new AddMarkStep(to, to + 4, highlight))
-    const idGen = new ElementIdGenerator(() => "edit")
+    const idGen = editIdGenerator()
     const [, updates] = generateUpdates(tr, legacy.idList, idGen, () => ({}), {
       captureTargets: true,
     })
@@ -220,7 +325,7 @@ describe("applyUpdatesAtomic", () => {
       section("T", paragraph(schema.text("pizza", [highlight]), text(" cut"))),
     )
     const tr = new Transform(legacy.doc).delete(from, from + 1)
-    const idGen = new ElementIdGenerator(() => "edit")
+    const idGen = editIdGenerator()
     const [, updates] = generateUpdates(tr, legacy.idList, idGen, () => ({}), {
       captureTargets: true,
     })
