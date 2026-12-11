@@ -682,3 +682,43 @@ describe("find, rewrite, splitInto, mark, and refusals", () => {
     expect(xml.find("<toString>x</toString>")).toBe("<toString>x</toString>")
   })
 })
+
+it("refuses undeclared edit and attribute fields", () => {
+  const [id] = idsOf(doc, idList, "paragraph")
+  expect(() =>
+    xml.edit(doc, idList, { op: "replace", in: id, findText: "Tom", content: "Pat" }),
+  ).toThrow(/findText/)
+  expect(() =>
+    xml.edit(doc, idList, {
+      op: "set",
+      ids: [id],
+      attrs: [{ name: "tags", value: "[]", extra: true }],
+    }),
+  ).toThrow(/extra/)
+})
+
+it("rejects characters forbidden in XML 1.0 on read and write", () => {
+  for (const value of ["\u000b", "\ud800", "\uffff"]) {
+    const bad = docWithIds(section("T", paragraph(text(value))))
+    expect(() => xml.write(bad.doc, bad.idList)).toThrow(/XML 1.0/)
+    expect(() => xml.blocks("<paragraph>" + value + "</paragraph>")).toThrow(/XML 1.0/)
+  }
+})
+
+it("preserves managed attributes while rewriting visible attributes", () => {
+  const local = new Schema({
+    nodes: schema.spec.nodes.update("section", {
+      ...schema.nodes.section.spec,
+      managedBlockAttrs: ["owner"],
+    }),
+    marks: schema.spec.marks,
+  })
+  const reader = new Xml({ schema: local, attrSchemas })
+  const copy = local.nodeFromJSON(doc.toJSON())
+  const output = reader.write(copy, idList)
+  expect(output).not.toContain("owner=")
+  expect(() => reader.attributes([{ name: "owner", value: "null" }], local.nodes.section)).toThrow()
+  const content = output.slice(5, -6).replace('color="red"', 'color="blue"')
+  const updated = reader.edit(copy, idList, { op: "rewrite", content }).doc
+  expect(updated.firstChild?.attrs).toMatchObject({ color: "blue", owner: { id: "o1", since: 3 } })
+})

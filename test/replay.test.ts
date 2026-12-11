@@ -103,6 +103,7 @@ describe("applyUpdatesAtomic", () => {
       "B",
     ])
     expect(result.ok && result.idList.at(start)).toEqual(editedIds.at(end))
+    expect(applyUpdatesAtomic(updates, current, { ...options, requireAnchor: true }).ok).toBe(false)
   })
 
   it("joins adjacent blocks with a separator and conflicts if another block intervened", () => {

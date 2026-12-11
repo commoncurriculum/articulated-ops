@@ -68,3 +68,13 @@ throws a `Refusal`, just like `edit`.
 
 `pnpm test` runs the tests against real ProseMirror and articulated. `pnpm lint` type checks,
 lints and checks formatting.
+
+Edit requests reject unknown fields, including extra keys in attribute entries.
+Set `NodeSpec.managedBlockAttrs` to the names of host-owned block attributes.
+XML omits these fields, rejects attempts to supply them, and preserves them on
+rewrite. Supply required values for new blocks through `newBlockAttrs`.
+
+Use `requireAnchor: true` with `applyUpdatesAtomic` to reject insertions
+whose anchor was deleted. An optimized transform may retain only part of the
+original match. Callers requiring exact source content should bind a prepared
+batch to its source document and revision before replay.

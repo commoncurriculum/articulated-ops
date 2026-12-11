@@ -10,7 +10,7 @@ import type { Xml } from "./read"
 
 const PositiveInt = ark("number.integer >= 1")
 const OptPositiveInt = PositiveInt.or("undefined")
-const AttrEntries = ark({ name: "string", value: "string" }).array()
+const AttrEntries = ark({ name: "string", value: "string" }).onUndeclaredKey("reject").array()
 const OptionalAttrs = AttrEntries.or("undefined")
 const NonEmptyIds = ark("string[] >= 1")
 
@@ -24,62 +24,64 @@ export function xmlEditSchema(schema: Schema) {
   const MarkName = ark.enumerated(...markNames)
   const MarkTypeFromName = MarkName.pipe((name) => schema.marks[name]!)
 
-  return ark.or(
-    {
-      op: "'replace'",
-      in: "string",
-      find: "string",
-      content: "string",
-      "nth?": OptPositiveInt,
-    },
-    {
-      op: "'replace'",
-      in: "string",
-      "find?": "undefined",
-      content: "string",
-      "nth?": "undefined",
-    },
-    ark({
-      op: "'mark'",
-      in: "string",
-      find: "string",
-      action: "'add'",
-      mark: MarkName,
-      "attrs?": OptionalAttrs,
-      "nth?": OptPositiveInt,
-    }).onUndeclaredKey("reject"),
-    ark({
-      op: "'mark'",
-      in: "string",
-      find: "string",
-      action: "'remove'",
-      mark: MarkTypeFromName,
-      "attrs?": "undefined",
-      "nth?": OptPositiveInt,
-    }).onUndeclaredKey("reject"),
-    {
-      op: "'set'",
-      ids: NonEmptyIds,
-      type: BlockType,
-      "attrs?": OptionalAttrs,
-    },
-    {
-      op: "'set'",
-      ids: NonEmptyIds,
-      "type?": "undefined",
-      attrs: AttrEntries.atLeastLength(1),
-    },
-    {
-      op: "'insert'",
-      at: "'before' | 'after' | 'start' | 'end'",
-      id: "string",
-      content: "string",
-    },
-    { op: "'delete'", ids: NonEmptyIds },
-    ark({ op: "'split'", before: "string", into: "string" }).onUndeclaredKey("reject"),
-    { op: "'join'", first: "string", second: "string", "separator?": "string | undefined" },
-    { op: "'rewrite'", content: "string" },
-  )
+  return ark
+    .or(
+      {
+        op: "'replace'",
+        in: "string",
+        find: "string",
+        content: "string",
+        "nth?": OptPositiveInt,
+      },
+      {
+        op: "'replace'",
+        in: "string",
+        "find?": "undefined",
+        content: "string",
+        "nth?": "undefined",
+      },
+      ark({
+        op: "'mark'",
+        in: "string",
+        find: "string",
+        action: "'add'",
+        mark: MarkName,
+        "attrs?": OptionalAttrs,
+        "nth?": OptPositiveInt,
+      }).onUndeclaredKey("reject"),
+      ark({
+        op: "'mark'",
+        in: "string",
+        find: "string",
+        action: "'remove'",
+        mark: MarkTypeFromName,
+        "attrs?": "undefined",
+        "nth?": OptPositiveInt,
+      }).onUndeclaredKey("reject"),
+      {
+        op: "'set'",
+        ids: NonEmptyIds,
+        type: BlockType,
+        "attrs?": OptionalAttrs,
+      },
+      {
+        op: "'set'",
+        ids: NonEmptyIds,
+        "type?": "undefined",
+        attrs: AttrEntries.atLeastLength(1),
+      },
+      {
+        op: "'insert'",
+        at: "'before' | 'after' | 'start' | 'end'",
+        id: "string",
+        content: "string",
+      },
+      { op: "'delete'", ids: NonEmptyIds },
+      ark({ op: "'split'", before: "string", into: "string" }).onUndeclaredKey("reject"),
+      { op: "'join'", first: "string", second: "string", "separator?": "string | undefined" },
+      { op: "'rewrite'", content: "string" },
+    )
+    .onUndeclaredKey("reject")
 }
 
 export type XmlEdit = ReturnType<typeof xmlEditSchema>["inferIn"]

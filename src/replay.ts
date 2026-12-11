@@ -63,7 +63,16 @@ function replaceRange(
   direction: Direction,
   ids: IdList,
   strict: boolean,
+  requireAnchor = false,
 ): Range {
+  if (
+    strict &&
+    requireAnchor &&
+    (range.type === "insert" || range.type === "empty") &&
+    range.anchorId &&
+    !ids.has(range.anchorId)
+  )
+    throw new Refusal("insertion anchor no longer exists")
   if (range.type === "empty") {
     const pos = ids.cursorIndex(range.anchorId, direction === "forwards" ? "left" : "right")
     return [pos, pos]
@@ -98,6 +107,7 @@ export function applyReplaceRange(
 }
 
 type ReplayOptions<U extends Update> = {
+  requireAnchor?: boolean
   allowReplace?: (update: U, doc: Node) => boolean
 }
 
@@ -116,13 +126,31 @@ function applyOne<U extends Update>(
       const allowed = options.allowReplace?.(update, tr.doc) ?? true
       if (strict && !allowed) throw new Refusal()
       if (update.type === "replace") {
-        const [from, to] = replaceRange(update.range, "forwards", ids, strict)
+        const [from, to] = replaceRange(
+          update.range,
+          "forwards",
+          ids,
+          strict,
+          options.requireAnchor,
+        )
         const applied =
           allowed && applyStep(tr, new ReplaceStep(from, to, slice, update.structure), strict)
         return applyReplaceRange(update.range, from, to, slice.size, "forwards", applied, ids)
       }
-      const [gapTo, to] = replaceRange(update.rightRange, "backwards", ids, strict)
-      const [from, gapFrom] = replaceRange(update.leftRange, "forwards", ids, strict)
+      const [gapTo, to] = replaceRange(
+        update.rightRange,
+        "backwards",
+        ids,
+        strict,
+        options.requireAnchor,
+      )
+      const [from, gapFrom] = replaceRange(
+        update.leftRange,
+        "forwards",
+        ids,
+        strict,
+        options.requireAnchor,
+      )
       const applied =
         allowed &&
         applyStep(
