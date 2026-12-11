@@ -229,3 +229,30 @@ describe("applyUpdatesAtomic", () => {
     expect(result.ok && result.doc.nodeAt(from)?.marks).toEqual([highlight])
   })
 })
+
+it("round-trips a seeded sequence of text edits through the update wire format", () => {
+  let state = before
+  let seed = 173
+  const next = (max: number) => {
+    seed = (Math.imul(1664525, seed) + 1013904223) >>> 0
+    return seed % max
+  }
+  let bunch = 0
+  const generator = new ElementIdGenerator(() => "batch" + bunch++)
+  const [id] = idsOf(state.doc, state.idList, "paragraph")
+  for (let i = 0; i < 100; i++) {
+    const content = Array.from({ length: next(24) }, () =>
+      text(["a", " ", "ß", "🥧", "<"][next(5)]!),
+    )
+    const tr = edit(state.doc, state.idList, { op: "replace", in: id, content })
+    const [ids, updates] = generateUpdates(tr, state.idList, generator, () => ({}), {
+      captureTargets: true,
+    })
+    const parsed = UpdateSchema.array().assert(JSON.parse(JSON.stringify(updates)))
+    const result = applyUpdatesAtomic(parsed, state, { ...options, requireAnchor: true })
+    if (!result.ok) throw new Error(result.reason)
+    expect(result.doc.eq(tr.doc)).toBe(true)
+    expect(result.idList.saveCompact()).toEqual(ids.saveCompact())
+    state = result
+  }
+})

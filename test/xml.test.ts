@@ -722,3 +722,18 @@ it("preserves managed attributes while rewriting visible attributes", () => {
   const updated = reader.edit(copy, idList, { op: "rewrite", content }).doc
   expect(updated.firstChild?.attrs).toMatchObject({ color: "blue", owner: { id: "o1", since: 3 } })
 })
+
+it("rejects extra keys on every operation", () => {
+  const [id] = idsOf(doc, idList, "paragraph")
+  for (const request of [
+    { op: "replace", in: id, find: "Tom", content: "Pat" },
+    { op: "mark", in: id, find: "Tom", action: "add", mark: "bold" },
+    { op: "set", ids: [id], type: "paragraph" },
+    { op: "insert", at: "after", id, content: "<paragraph/>" },
+    { op: "delete", ids: [id] },
+    { op: "split", before: id, into: "<section/>" },
+    { op: "join", first: id, second: id },
+    { op: "rewrite", content: "" },
+  ])
+    expect(() => xml.edit(doc, idList, { ...request, unexpected: true })).toThrow(/unexpected/)
+})
