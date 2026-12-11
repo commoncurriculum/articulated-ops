@@ -29,9 +29,9 @@ containers. `rewrite` diffs inline words and marks in place, and keeps unchanged
 
 ## XML
 
-`articulated-ops/xml` provides `Xml` to serialize a document or block as XML and read back blocks,
-inline content, rewrites, `split` targets (`splitInto`), marks, and finds using a built-in strict
-XML 1.0 fragment parser.
+`articulated-ops/xml` provides `Xml` to serialize a document or block as XML and accept an XML
+edit as an `XmlEdit` request. Its strict XML 1.0 fragment parser can also read blocks, inline
+content, rewrites, `split` targets (`splitInto`), marks, and finds separately.
 
 Each element is named by its node type, each block carries its `ElementId` as `id` (so a block
 schema's own `id` attr is omitted from XML and given for new blocks via `newBlockAttrs`), and
@@ -53,13 +53,16 @@ import { Xml } from "articulated-ops/xml"
 
 const xml = new Xml({ schema, attrSchemas, newBlockAttrs })
 xml.write(doc, idList)
-edit(doc, idList, {
-  op: "insert",
+xml.edit(doc, idList, {
+  verb: "insert",
   at: "after",
   id,
-  content: xml.blocks("<paragraph>New</paragraph>"),
+  content: "<paragraph>New</paragraph>",
 })
 ```
+
+`xml.edit` validates input against the configured schema and returns a ProseMirror transform or
+throws a `Refusal`, just like `edit`.
 
 ## Development
 

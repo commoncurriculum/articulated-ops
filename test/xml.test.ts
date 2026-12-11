@@ -312,6 +312,42 @@ describe("whitespace and round-tripping", () => {
   })
 })
 
+describe("Xml.edit", () => {
+  it("decodes the XML edit and applies it to the named block", () => {
+    const [id] = idsOf(doc, idList, "paragraph")
+    const tr = xml.edit(doc, idList, {
+      verb: "replace",
+      in: id,
+      find: '<mention name="Ada"/> &lt;say>',
+      content: "<bold>Ada speaks</bold>",
+    })
+    expect(tr.doc.child(0).child(1).textContent).toBe("Tom & Ada speaks hi")
+    expect(tr.doc.child(0).child(1).child(1).marks).toEqual([schema.marks.bold.create()])
+    expect(
+      refused(() => xml.edit(doc, idList, { verb: "set", ids: [id], type: "mention" })),
+    ).toContain("type must be")
+  })
+
+  it("keeps whole-block replacement whitespace in preformatted nodes", () => {
+    const pre = new Schema({
+      nodes: {
+        doc: { content: "code" },
+        code: { content: "text*", code: true },
+        text: {},
+      },
+    })
+    const block = pre.nodes.code.create(null, pre.text("original"))
+    const codeDoc = pre.nodes.doc.create(null, block)
+    const ids = IdList.new().insertAfter(null, { bunchId: "pre", counter: 0 }, codeDoc.content.size)
+    const tr = new Xml({ schema: pre }).edit(codeDoc, ids, {
+      verb: "replace",
+      in: "pre:0",
+      content: "  indented\n",
+    })
+    expect(tr.doc.textContent).toBe("  indented\n")
+  })
+})
+
 describe("find, rewrite, splitInto, mark, and refusals", () => {
   it("reads find XML with inline nodes as ￼, or literal text for non-XML / unknown tags", () => {
     expect(xml.find('Tom &amp; <mention name="a>b"/> <bold>hi</bold>')).toBe("Tom & ￼ hi")

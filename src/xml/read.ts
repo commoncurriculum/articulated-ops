@@ -1,3 +1,4 @@
+import { type as ark } from "arktype"
 import type { IdList } from "articulated"
 import {
   type Attrs,
@@ -8,8 +9,10 @@ import {
   type NodeType,
   type Schema,
 } from "prosemirror-model"
+import type { Transform } from "prosemirror-transform"
 
 import { own } from "../attrs"
+import { edit } from "../edit"
 import { locateBlock, type Located } from "../ids"
 import { kindOf } from "../kind"
 import { Refusal } from "../refusal"
@@ -24,6 +27,7 @@ import {
   readCompleteAttrs,
   readRewriteAttrs,
 } from "./attributes"
+import { toOp, xmlEditSchema } from "./edit"
 import {
   childElements,
   createNode,
@@ -49,17 +53,25 @@ const OUTSIDE_A_BLOCK = "outside a block; wrap it in a block"
 export class Xml {
   private readonly schema: Schema
   private readonly contracts: AttrContracts
+  private readonly parseEdit: ReturnType<typeof xmlEditSchema>
   private readonly newBlockAttrs: (type: NodeType) => Attrs
   private readonly inlineCtx: InlineContext
 
   constructor(options: XmlOptions) {
     this.schema = options.schema
     this.contracts = compileAttrContracts(this.schema, options.attrSchemas ?? {})
+    this.parseEdit = xmlEditSchema(this.schema)
     this.newBlockAttrs = options.newBlockAttrs ?? (() => ({}))
     this.inlineCtx = {
       schema: this.schema,
       readCompleteAttrs: (attributes, type) => readCompleteAttrs(attributes, type, this.contracts),
     }
+  }
+
+  edit(doc: PMNode, idList: IdList, input: unknown): Transform {
+    const parsed = this.parseEdit(input)
+    if (parsed instanceof ark.errors) throw new Refusal(parsed.summary)
+    return edit(doc, idList, toOp(this, doc, idList, parsed))
   }
 
   write(doc: PMNode, idList: IdList): string {

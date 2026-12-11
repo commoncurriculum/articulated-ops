@@ -8,7 +8,7 @@ import {
   type Node as PMNode,
   Slice,
 } from "prosemirror-model"
-import { ReplaceAroundStep, Transform } from "prosemirror-transform"
+import { ReplaceAroundStep, ReplaceStep, Transform } from "prosemirror-transform"
 
 import { attrSpecs, completeAttrs } from "./attrs"
 import { findMatch, wholeTextBlock } from "./find"
@@ -23,13 +23,26 @@ export type { Keep, NewBlock, Rewrite }
 
 export type Op =
   /** The found text, or the whole block's, becomes `content`; content all plain text keeps the marks there. */
-  | { op: "replace"; in: string; find: string; nth?: number; content: readonly PMNode[] }
+  | {
+      op: "replace"
+      in: string
+      find: string
+      nth?: number | undefined
+      content: readonly PMNode[]
+    }
   | { op: "replace"; in: string; find?: undefined; nth?: undefined; content: readonly PMNode[] }
   /** Adds `mark` to the found text, or removes the marks of a type from it. */
-  | { op: "mark"; in: string; find: string; nth?: number; action: "add"; mark: Mark }
-  | { op: "mark"; in: string; find: string; nth?: number; action: "remove"; type: MarkType }
+  | { op: "mark"; in: string; find: string; nth?: number | undefined; action: "add"; mark: Mark }
+  | {
+      op: "mark"
+      in: string
+      find: string
+      nth?: number | undefined
+      action: "remove"
+      type: MarkType
+    }
   /** Sets attrs, and with `type` retypes the block, which replaces its opening and so its id. */
-  | { op: "set"; blocks: readonly { id: string; type?: NodeType; attrs: Attrs }[] }
+  | { op: "set"; blocks: readonly { id: string; type?: NodeType | undefined; attrs: Attrs }[] }
   | {
       op: "insert"
       at: "before" | "after" | "start" | "end"
@@ -40,7 +53,7 @@ export type Op =
   /** Ends the block holding `before` there, and moves the blocks from `before` on to the end of `into`. */
   | { op: "split"; before: string; into: PMNode }
   /** Joins two adjacent text blocks (with `separator` between) or two adjacent containers. */
-  | { op: "join"; first: string; second: string; separator?: string }
+  | { op: "join"; first: string; second: string; separator?: string | undefined }
   /** Each node keeps its id; only the text and attrs that differ change. Nodes can't move. */
   | { op: "rewrite"; nodes: readonly Rewrite[] }
 
@@ -215,7 +228,11 @@ function joinOp(
     firstKind === "text" && separator
       ? Fragment.from(doc.type.schema.text(separator))
       : Fragment.empty
-  replaceRange(tr, second.pos - 1, second.pos + 1, between, "join those blocks")
+  applyStep(
+    tr,
+    new ReplaceStep(second.pos - 1, second.pos + 1, new Slice(between, 0, 0), true),
+    "join those blocks",
+  )
 }
 
 function placement(
