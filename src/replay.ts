@@ -293,9 +293,17 @@ function changedAttrError(
       if (error !== undefined) return false
     }
     for (const mark of node.marks) {
-      if (previous && mark.isInSet(previous.marks)) continue
-      error = attrError(mark.type, mark.attrs, schema)
-      if (error !== undefined) return false
+      const failure = attrError(mark.type, mark.attrs, schema)
+      if (failure === undefined) continue
+      // A merged text node may extend a legacy mark onto previously unmarked characters.
+      const end = pos + (node.isText ? node.nodeSize : 1)
+      for (let offset = pos; offset < end; offset++) {
+        const id = after.idList.at(offset)
+        const oldNode = before.idList.has(id) ? before.doc.nodeAt(before.idList.indexOf(id)) : null
+        if (oldNode && mark.isInSet(oldNode.marks)) continue
+        error = failure
+        return false
+      }
     }
   })
   return error

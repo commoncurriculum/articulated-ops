@@ -46,6 +46,7 @@ export function generateUpdates<M extends object>(
   const updates: (Update & M)[] = []
   for (let i = 0; i < tr.steps.length; i++) {
     const step = tr.steps[i]!
+    if (step instanceof ReplaceStep && step.from === step.to && step.slice.size === 0) continue
     const fields = metadata(step, tr.docs[i]!)
 
     if (step instanceof ReplaceStep) {

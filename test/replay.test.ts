@@ -1,8 +1,18 @@
-import { Transform } from "prosemirror-transform"
+import { ElementIdGenerator } from "articulated"
+import { Slice } from "prosemirror-model"
+import { AddMarkStep, ReplaceStep, Transform } from "prosemirror-transform"
 import { describe, expect, it } from "vitest"
 
-import { applyUpdatesAtomic, captureTargetIds, UpdateSchema } from "../src"
-import { applyTransform, attrSchemas, docWithIds, paragraph, section, text } from "./support"
+import { applyUpdatesAtomic, captureTargetIds, generateUpdates, UpdateSchema } from "../src"
+import {
+  applyTransform,
+  attrSchemas,
+  docWithIds,
+  paragraph,
+  schema,
+  section,
+  text,
+} from "./support"
 
 const before = docWithIds(section("T", paragraph(text("pizza cut"))))
 const from = before.doc.resolve(1).posAtIndex(1) + 1
@@ -22,6 +32,16 @@ const mark = UpdateSchema.assert({
 function concurrent(tr: Transform) {
   return { doc: tr.doc, idList: applyTransform(before.idList, tr, "concurrent") }
 }
+
+describe("generateUpdates", () => {
+  it.each([0, from, before.doc.content.size])("omits an empty replacement at %i", (position) => {
+    const tr = new Transform(before.doc).step(new ReplaceStep(position, position, Slice.empty))
+    const idGen = new ElementIdGenerator(() => "noop")
+    expect(generateUpdates(tr, before.idList, idGen, () => ({}), { captureTargets: true })).toEqual(
+      [before.idList, []],
+    )
+  })
+})
 
 describe("applyUpdatesAtomic", () => {
   it("refuses changed text inside the original replacement boundaries", () => {
@@ -84,5 +104,35 @@ describe("applyUpdatesAtomic", () => {
       ok: false,
       reason: expect.stringContaining("Invalid content for node note"),
     })
+  })
+
+  it("rejects an invalid legacy mark extended onto adjacent unmarked text", () => {
+    const highlight = schema.marks.highlight.create({ color: 42 })
+    const legacy = docWithIds(
+      section("T", paragraph(schema.text("pizza", [highlight]), text(" cut"))),
+    )
+    const tr = new Transform(legacy.doc).step(new AddMarkStep(to, to + 4, highlight))
+    const idGen = new ElementIdGenerator(() => "edit")
+    const [, updates] = generateUpdates(tr, legacy.idList, idGen, () => ({}), {
+      captureTargets: true,
+    })
+    expect(applyUpdatesAtomic(updates, legacy, options)).toMatchObject({
+      ok: false,
+      reason: expect.stringContaining("highlight: color must be a string"),
+    })
+  })
+
+  it("preserves a legacy mark on its original characters when the run shrinks", () => {
+    const highlight = schema.marks.highlight.create({ color: 42 })
+    const legacy = docWithIds(
+      section("T", paragraph(schema.text("pizza", [highlight]), text(" cut"))),
+    )
+    const tr = new Transform(legacy.doc).delete(from, from + 1)
+    const idGen = new ElementIdGenerator(() => "edit")
+    const [, updates] = generateUpdates(tr, legacy.idList, idGen, () => ({}), {
+      captureTargets: true,
+    })
+    const result = applyUpdatesAtomic(updates, legacy, options)
+    expect(result.ok && result.doc.nodeAt(from)?.marks).toEqual([highlight])
   })
 })
