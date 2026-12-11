@@ -1,10 +1,11 @@
 import { type as ark } from "arktype"
 import type { IdList } from "articulated"
 import type { Node as PMNode, Schema } from "prosemirror-model"
-import { Transform } from "prosemirror-transform"
+import type { Transform } from "prosemirror-transform"
 
 import { edit, replaceText, setBlocks } from "../edit"
 import { isBlockType } from "../kind"
+import { EditTransform } from "../steps"
 import { type AttrContracts, readAttributes, readCompleteAttrs } from "./attributes"
 import type { Xml } from "./read"
 
@@ -99,7 +100,7 @@ export function applyXmlEdit(
     case "replace": {
       const { in: within, find, content, nth } = input
       return replaceText(
-        new Transform(doc),
+        new EditTransform(doc),
         idList,
         { in: within, find: find === undefined ? undefined : xml.find(find), nth },
         (node) => xml.inline(content, node, { trim: find === undefined }),
@@ -108,7 +109,7 @@ export function applyXmlEdit(
     case "set": {
       const { ids, type, attrs = [] } = input
       return setBlocks(
-        new Transform(doc),
+        new EditTransform(doc),
         idList,
         ids.map((id) => ({ id, type, attrs })),
         (entries, target, base, retype) =>

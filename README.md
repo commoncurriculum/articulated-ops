@@ -75,6 +75,8 @@ XML omits these fields, rejects attempts to supply them, and preserves them on
 rewrite. Supply required values for new blocks through `newBlockAttrs`.
 
 Use `requireAnchor: true` with `applyUpdatesAtomic` to reject insertions
-whose anchor was deleted. An optimized transform may retain only part of the
-original match. Callers requiring exact source content should bind a prepared
-batch to its source document and revision before replay.
+whose anchor was deleted. With `captureTargets: true`, updates generated from
+replace and mark edits carry the original matched range and its content on
+the first step. Atomic replay checks these before applying the diff. Edits
+outside the match can still replay. Keep each batch intact and bind it to
+its originating document.

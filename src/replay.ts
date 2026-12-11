@@ -13,6 +13,7 @@ import {
   Transform,
 } from "prosemirror-transform"
 
+import { deepEqual } from "./attrs"
 import { Refusal } from "./refusal"
 import type { ReplaceAroundRange, ReplaceRange, TargetIds, Update } from "./updates"
 
@@ -202,7 +203,12 @@ function applyOne<U extends Update>(
         return ids
       }
       if (update.type === "nodeAttr") {
-        if (strict) assertDeclaredAttr(tr.doc.nodeAt(pos), update.attr)
+        if (strict) {
+          const node = tr.doc.nodeAt(pos)
+          assertDeclaredAttr(node, update.attr)
+          if (node?.type.spec.managedBlockAttrs?.includes(update.attr))
+            throw new Refusal("Cannot change managed attribute " + update.attr)
+        }
         applyStep(tr, new AttrStep(pos, update.attr, update.value), strict)
       } else {
         const mark = Mark.fromJSON(schema, update.mark)
@@ -281,6 +287,13 @@ export function applyUpdatesAtomic<U extends Update>(
   checkIdCount(tr.doc, idList)
   for (const update of updates) {
     try {
+      for (const match of update.matches ?? []) {
+        const from = idList.indexOf(match.ids[0]!, "none")
+        const to = targetEnd(idList, from, match.ids)
+        if (!tr.doc.slice(from, to).eq(Slice.fromJSON(tr.doc.type.schema, match.slice))) {
+          throw new Refusal("matched content changed")
+        }
+      }
       idList = applyOne(update, tr, idList, true, options)
       checkIdCount(tr.doc, idList)
     } catch (error) {
@@ -322,6 +335,26 @@ function changedAttrError(
 
     // A text edit can recreate a node that still has its legacy attrs.
     if (!previous || !node.hasMarkup(previous.type, previous.attrs, node.marks)) {
+      const managed = node.type.spec.managedBlockAttrs
+      if (managed) {
+        // Retyping replaces the opening token but can preserve the host's block id.
+        const original =
+          previous ??
+          (node.attrs.id && managed.includes("id")
+            ? before.doc.children.find((child) => child.attrs.id === node.attrs.id)
+            : undefined)
+        for (const name of managed) {
+          if (!original && name === "id") continue
+          const expected =
+            original && Object.hasOwn(original.attrs, name)
+              ? original.attrs[name]
+              : node.type.spec.attrs?.[name]?.default
+          if (!deepEqual(node.attrs[name], expected)) {
+            error = "Cannot change managed attribute " + name
+            return false
+          }
+        }
+      }
       error = attrError(node.type, node.attrs, schema)
       if (error !== undefined) return false
     }

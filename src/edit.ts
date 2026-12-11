@@ -17,7 +17,7 @@ import { refuseExcludingMarks, replaceInline } from "./inline"
 import { kindOf } from "./kind"
 import { Refusal } from "./refusal"
 import { type Keep, type NewBlock, type Rewrite, runRewrite } from "./rewrite"
-import { applyStep, locateEach, replaceRange, setChangedAttrs } from "./steps"
+import { EditTransform, applyStep, locateEach, replaceRange, setChangedAttrs } from "./steps"
 
 export type { Keep, NewBlock, Rewrite }
 
@@ -61,7 +61,7 @@ export type Op =
 
 /** One op on `doc`, whose ids are `idList`, as the steps that make it; throws a Refusal. */
 export function edit(doc: PMNode, idList: IdList, op: Op): Transform {
-  const tr = new Transform(doc)
+  const tr = new EditTransform(doc)
   switch (op.op) {
     case "replace":
       return replaceText(tr, idList, op, () => op.content)
@@ -92,7 +92,7 @@ export function edit(doc: PMNode, idList: IdList, op: Op): Transform {
 }
 
 export function replaceText(
-  tr: Transform,
+  tr: EditTransform,
   idList: IdList,
   { in: within, find, nth }: { in: string; find?: string | undefined; nth?: number | undefined },
   contentFor: (node: PMNode) => readonly PMNode[],
@@ -103,14 +103,26 @@ export function replaceText(
       : wholeTextBlock(tr.doc, idList, within)
   const content = contentFor(block.node)
   const inherit = content.every((node) => node.isText && node.marks.length === 0)
+  const pos = block.pos
+  tr.matches.push(
+    find === undefined
+      ? { from: pos, to: pos + block.node.nodeSize }
+      : { from: pos + 1 + start, to: pos + 1 + end },
+  )
   replaceInline(tr, block, start, end, content, inherit)
   return tr
 }
 
-function markOp(doc: PMNode, idList: IdList, tr: Transform, op: Extract<Op, { op: "mark" }>): void {
+function markOp(
+  doc: PMNode,
+  idList: IdList,
+  tr: EditTransform,
+  op: Extract<Op, { op: "mark" }>,
+): void {
   const { block, start, end } = findMatch(doc, idList, op.in, op.find, op.nth)
   const from = block.pos + 1 + start
   const to = block.pos + 1 + end
+  tr.matches.push({ from, to })
   const type = op.action === "add" ? op.mark.type : op.type
   if (!block.node.type.allowsMarkType(type)) {
     throw new Refusal(`<${block.node.type.name}> can't hold <${type.name}>`)

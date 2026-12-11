@@ -1,10 +1,14 @@
 import type { IdList } from "articulated"
 import { type Attrs, type Fragment, type Node as PMNode, Slice } from "prosemirror-model"
-import { AttrStep, ReplaceStep, type Step, type Transform } from "prosemirror-transform"
+import { AttrStep, ReplaceStep, type Step, Transform } from "prosemirror-transform"
 
 import { deepEqual, refuseInvalidAttrs, refuseUnknownAttrs } from "./attrs"
 import { locateBlock, type Located } from "./ids"
 import { Refusal } from "./refusal"
+
+export class EditTransform extends Transform {
+  readonly matches: { from: number; to: number }[] = []
+}
 
 export function applyStep(tr: Transform, step: Step, what: string): void {
   const { failed } = tr.maybeStep(step)

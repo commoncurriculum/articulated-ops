@@ -61,62 +61,66 @@ const MarkJSONSchema = ark({
 
 const MarkActionSchema = ark("'add' | 'remove'")
 
-export const UpdateSchema = ark.or(
-  /** ReplaceStep. range is in forwards mode. */
-  {
-    type: "'replace'",
-    range: ReplaceRangeSchema,
-    "slice?": SliceJSONSchema.or("undefined"),
-    "structure?": "boolean | undefined",
-  },
-  /**
-   * ReplaceAroundStep, modeled as a combination of two replacements:
-   *
-   * Left: [from, gapFrom) -> slice.slice(0, insert), forwards mode
-   * Right: [gapTo, to) -> slice.slice(insert), backwards mode
-   *
-   * Either replacement may be a delete-and-insert, delete, or insert.
-   * The modes are chosen so that in the face of concurrent ReplaceAroundSteps
-   * at the same positions, the final order applies them inside-out.
-   */
-  {
-    type: "'replaceAround'",
-    leftRange: ReplaceAroundRangeSchema,
-    rightRange: ReplaceAroundRangeSchema,
-    "slice?": SliceJSONSchema.or("undefined"),
-    insert: "number.integer >= 0",
-    "structure?": "boolean | undefined",
-  },
-  /** AddMarkStep or RemoveMarkStep. toId is the exclusive end; null for the end of the doc. */
-  {
-    type: "'changeMark'",
-    fromId: ElementIdSchema,
-    toId: ElementIdSchema.or("null"),
-    "targetIds?": TargetIdsSchema,
-    mark: MarkJSONSchema,
-    action: MarkActionSchema,
-  },
-  /** AddNodeMarkStep or RemoveNodeMarkStep. */
-  {
-    type: "'changeNodeMark'",
-    elementId: ElementIdSchema,
-    mark: MarkJSONSchema,
-    action: MarkActionSchema,
-  },
-  /** AttrStep. */
-  {
-    type: "'nodeAttr'",
-    elementId: ElementIdSchema,
-    attr: "string",
-    value: "unknown",
-  },
-  /** DocAttrStep. */
-  {
-    type: "'docAttr'",
-    attr: "string",
-    value: "unknown",
-  },
-)
+const MatchSchema = ark({ ids: TargetIdsSchema.atLeastLength(1), slice: SliceJSONSchema })
+
+export const UpdateSchema = ark
+  .or(
+    /** ReplaceStep. range is in forwards mode. */
+    {
+      type: "'replace'",
+      range: ReplaceRangeSchema,
+      "slice?": SliceJSONSchema.or("undefined"),
+      "structure?": "boolean | undefined",
+    },
+    /**
+     * ReplaceAroundStep, modeled as a combination of two replacements:
+     *
+     * Left: [from, gapFrom) -> slice.slice(0, insert), forwards mode
+     * Right: [gapTo, to) -> slice.slice(insert), backwards mode
+     *
+     * Either replacement may be a delete-and-insert, delete, or insert.
+     * The modes are chosen so that in the face of concurrent ReplaceAroundSteps
+     * at the same positions, the final order applies them inside-out.
+     */
+    {
+      type: "'replaceAround'",
+      leftRange: ReplaceAroundRangeSchema,
+      rightRange: ReplaceAroundRangeSchema,
+      "slice?": SliceJSONSchema.or("undefined"),
+      insert: "number.integer >= 0",
+      "structure?": "boolean | undefined",
+    },
+    /** AddMarkStep or RemoveMarkStep. toId is the exclusive end; null for the end of the doc. */
+    {
+      type: "'changeMark'",
+      fromId: ElementIdSchema,
+      toId: ElementIdSchema.or("null"),
+      "targetIds?": TargetIdsSchema,
+      mark: MarkJSONSchema,
+      action: MarkActionSchema,
+    },
+    /** AddNodeMarkStep or RemoveNodeMarkStep. */
+    {
+      type: "'changeNodeMark'",
+      elementId: ElementIdSchema,
+      mark: MarkJSONSchema,
+      action: MarkActionSchema,
+    },
+    /** AttrStep. */
+    {
+      type: "'nodeAttr'",
+      elementId: ElementIdSchema,
+      attr: "string",
+      value: "unknown",
+    },
+    /** DocAttrStep. */
+    {
+      type: "'docAttr'",
+      attr: "string",
+      value: "unknown",
+    },
+  )
+  .and(ark({ "matches?": MatchSchema.array() }))
 
 export type Update = typeof UpdateSchema.infer
 export type SliceJSON = typeof SliceJSONSchema.infer

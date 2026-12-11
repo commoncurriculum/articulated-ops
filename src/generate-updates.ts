@@ -14,6 +14,7 @@ import {
 } from "prosemirror-transform"
 
 import { captureTargetIds } from "./replay"
+import { EditTransform } from "./steps"
 import type { MarkJSON, ReplaceAroundRange, ReplaceRange, SliceJSON, Update } from "./updates"
 
 export class UpdateIdCountError extends Error {
@@ -43,6 +44,7 @@ export function generateUpdates<M extends object>(
     throw new UpdateIdCountError("IdList does not match the starting doc's length")
   }
 
+  const originalIds = idList
   const updates: (Update & M)[] = []
   for (let i = 0; i < tr.steps.length; i++) {
     const step = tr.steps[i]!
@@ -146,6 +148,12 @@ export function generateUpdates<M extends object>(
     }
   }
 
+  if (captureTargets && updates[0] && tr instanceof EditTransform && tr.matches.length) {
+    updates[0].matches = tr.matches.map(({ from, to }) => ({
+      ids: captureTargetIds(originalIds, from, to),
+      slice: sliceJSON(startDoc.slice(from, to))!,
+    }))
+  }
   return [idList, updates]
 }
 

@@ -256,3 +256,22 @@ it("round-trips a seeded sequence of text edits through the update wire format",
     state = result
   }
 })
+
+it("checks the whole match even when the diff only inserts punctuation", () => {
+  const [id] = idsOf(before.doc, before.idList, "paragraph")
+  const tr = edit(before.doc, before.idList, {
+    op: "replace",
+    in: id,
+    find: "pizza",
+    content: [text("pizza!")],
+  })
+  const batch = UpdateSchema.array().assert(JSON.parse(JSON.stringify(updatesFrom(tr))))
+  const unrelated = concurrent(
+    new Transform(before.doc).replaceWith(to + 1, to + 4, text("served")),
+  )
+  const replay = applyUpdatesAtomic(batch, unrelated, options)
+  expect(replay.ok && replay.doc.child(0).child(1).textContent).toBe("pizza! served")
+  const changed = concurrent(new Transform(before.doc).replaceWith(from, from + 1, text("P")))
+  expect(applyUpdatesAtomic(batch, changed, options).ok).toBe(false)
+  expect(applyUpdatesAtomic(batch, { ...before, doc: changed.doc }, options).ok).toBe(false)
+})
