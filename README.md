@@ -19,7 +19,7 @@ try {
 }
 ```
 
-ProseMirror and articulated are peer dependencies so nodes and steps stay one runtime type.
+ProseMirror, articulated and arktype are peer dependencies so nodes, steps and validation errors stay one runtime type.
 
 Ops: `replace`, `mark`, `set`, `insert`, `delete`, `split`, `join`, `rewrite`. Their shapes are
 the `Op` type in `src/edit.ts`. Retyping a block with `set` replaces its opening, so the block
