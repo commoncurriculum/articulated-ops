@@ -11,10 +11,10 @@ importers:
       '@standard-schema/spec':
         specifier: ^1.1.0
         version: 1.1.0
+    devDependencies:
       arktype:
         specifier: ^3.0.6
         version: 3.0.6
-    devDependencies:
       articulated:
         specifier: ^1.4.0
         version: 1.4.0
