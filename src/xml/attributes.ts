@@ -363,7 +363,10 @@ function formatIssue(issue: StandardSchemaV1.Issue, vendor: string): string {
   if (!path || path.length === 0) return issue.message
   const prefix = path.map(pathSegmentKey).join(".")
   if (issue.message.startsWith(prefix)) return issue.message
-  return vendor === "arktype" ? `${prefix} ${issue.message}` : `${prefix}: ${issue.message}`
+  const isPredicate = "code" in issue && issue.code === "predicate"
+  return vendor === "arktype" && !isPredicate
+    ? `${prefix} ${issue.message}`
+    : `${prefix}: ${issue.message}`
 }
 
 function validateAttrs(
