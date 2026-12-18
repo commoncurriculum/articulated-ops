@@ -1,4 +1,3 @@
-import { type as ark } from "arktype"
 import type { IdList } from "articulated"
 import {
   type Attrs,
@@ -26,7 +25,7 @@ import {
   readCompleteAttrs,
   readRewriteAttrs,
 } from "./attributes"
-import { applyXmlEdit, xmlEditSchema } from "./edit"
+import { applyXmlEdit, parseXmlEdit } from "./edit"
 import {
   childElements,
   createNode,
@@ -52,14 +51,12 @@ const OUTSIDE_A_BLOCK = "outside a block; wrap it in a block"
 export class Xml {
   private readonly schema: Schema
   private readonly contracts: AttrContracts
-  private readonly parseEdit: ReturnType<typeof xmlEditSchema>
   private readonly newBlockAttrs: (type: NodeType) => Attrs
   private readonly inlineCtx: InlineContext
 
   constructor(options: XmlOptions) {
     this.schema = options.schema
     this.contracts = compileAttrContracts(this.schema, options.attrSchemas ?? {})
-    this.parseEdit = xmlEditSchema(this.schema)
     this.newBlockAttrs = options.newBlockAttrs ?? (() => ({}))
     this.inlineCtx = {
       schema: this.schema,
@@ -70,9 +67,7 @@ export class Xml {
   edit(doc: PMNode, idList: IdList, input: unknown): Transform {
     if (doc.type.schema !== this.schema)
       throw new Refusal("the document schema does not match the XML schema")
-    const parsed = this.parseEdit(input)
-    if (parsed instanceof ark.errors) throw new Refusal(parsed.summary)
-    return applyXmlEdit(this, this.contracts, doc, idList, parsed)
+    return applyXmlEdit(this, this.contracts, doc, idList, parseXmlEdit(this.schema, input))
   }
 
   write(doc: PMNode, idList: IdList): string {
