@@ -355,6 +355,10 @@ function attrError(
   attrs: Attrs,
   schema: AttributeSchema,
 ): string | undefined {
-  const result = schema(type)?.out(attrs)
-  return result instanceof ark.errors ? `${type.name}: ${result.summary}` : undefined
+  const validator = schema(type)
+  if (!validator) return undefined
+  const result: unknown = validator(attrs)
+  if (!(result instanceof ark.errors)) return undefined
+  const summary: string = result.summary
+  return `${type.name}: ${summary}`
 }

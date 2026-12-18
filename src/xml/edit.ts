@@ -9,10 +9,15 @@ import { EditTransform } from "../steps"
 import { type AttrContracts, readAttributes, readCompleteAttrs } from "./attributes"
 import type { Xml } from "./read"
 
+// @ark-runtime
 const PositiveInt = ark("number.integer >= 1")
+// @ark-runtime
 const OptPositiveInt = PositiveInt.or("undefined")
+// @ark-runtime
 const AttrEntries = ark({ name: "string", value: "string" }).onUndeclaredKey("reject").array()
+// @ark-runtime
 const OptionalAttrs = AttrEntries.or("undefined")
+// @ark-runtime
 const NonEmptyIds = ark("string[] >= 1")
 
 export function xmlEditSchema(schema: Schema) {
@@ -21,10 +26,14 @@ export function xmlEditSchema(schema: Schema) {
     .map((node) => node.name)
   const markNames = Object.keys(schema.marks)
 
+  // @ark-runtime
   const BlockType = ark.enumerated(...blockTypeNames).pipe((name) => schema.nodes[name]!)
+  // @ark-runtime
   const MarkName = ark.enumerated(...markNames)
+  // @ark-runtime
   const MarkTypeFromName = MarkName.pipe((name) => schema.marks[name]!)
 
+  // @ark-runtime
   return ark
     .or(
       {
@@ -98,11 +107,12 @@ export function applyXmlEdit(
   const { op } = input
   switch (op) {
     case "replace": {
-      const { in: within, find, content, nth } = input
+      const replaceInput: { readonly in: string } = input
+      const { find, content, nth } = input
       return replaceText(
         new EditTransform(doc),
         idList,
-        { in: within, find: find === undefined ? undefined : xml.find(find), nth },
+        { in: replaceInput.in, find: find === undefined ? undefined : xml.find(find), nth },
         (node) => xml.inline(content, node, { trim: find === undefined }),
       )
     }
@@ -119,8 +129,9 @@ export function applyXmlEdit(
       )
     }
     case "mark": {
-      const { in: within, find, action, mark, attrs = [], nth } = input
-      const found = { op, in: within, find: xml.find(find), nth } as const
+      const markInput: { readonly in: string } = input
+      const { find, action, mark, attrs = [], nth } = input
+      const found = { op, in: markInput.in, find: xml.find(find), nth } as const
       return edit(
         doc,
         idList,

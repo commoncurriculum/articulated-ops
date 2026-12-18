@@ -50,16 +50,22 @@ function visibleDefaults(type: NodeType | MarkType): Record<string, unknown> {
   )
 }
 
+// @ark-runtime
 const ARRAY_TYPE = ark("unknown[]")
+// @ark-runtime
 const OBJECT_TYPE = ark.object.as<Record<string, unknown>>()
+// @ark-runtime
 const TEXT_ATTR_TYPE = ark("string | null | undefined")
+// @ark-runtime
 const JSON_VALUE = ark.keywords.string.json.parse
 function attributeDecoder(fields: Record<string, unknown>): Type<Record<string, unknown>> {
+  // @ark-runtime
   return ark.raw(fields).onUndeclaredKey("reject").as<Record<string, unknown>>()
 }
 
 const NO_ATTRS = attributeDecoder({})
 
+// @ark-runtime
 function xmlAttributeType(prop: Type, owner: string, name: string) {
   if (prop.equals(ark.never) || prop.equals(ark.undefined)) {
     throw new Error(`<${owner}>.${name} accepts no XML value (${prop.expression})`)
@@ -91,7 +97,9 @@ export function compileAttrContracts(
       throw new Error(`attrSchema for <${type.name}> must implement StandardSchemaV1`)
     }
 
+    // @ark-runtime
     const parsed = fromJsonSchema(attrSchema)
+    // @ark-runtime
     const objectType =
       !parsed.equals(ark.never) && !parsed.extends(ARRAY_TYPE)
         ? parsed.ifExtends(OBJECT_TYPE)
@@ -102,6 +110,7 @@ export function compileAttrContracts(
       )
     }
 
+    // @ark-runtime
     contracts.set(type, {
       decode: attributeDecoder(
         Object.fromEntries(
@@ -154,7 +163,8 @@ function parseAttributes(
   if (!decode) {
     const names = Object.keys(visibleSpecs(type))
     decode = names.length
-      ? attributeDecoder(Object.fromEntries(names.map((name) => [`${name}?`, ark.string])))
+      ? // @ark-runtime
+        attributeDecoder(Object.fromEntries(names.map((name) => [`${name}?`, ark.string])))
       : NO_ATTRS
   }
   const parsed = decode(input)
@@ -173,7 +183,10 @@ function validateAttrs(
   const result: unknown = contract.validate(candidate)
   if (result instanceof ark.errors) {
     const issue = onlyKeys
-      ? result.issues.find(({ path }) => path.length === 0 || onlyKeys.has(String(path[0])))
+      ? result.issues.find(({ path }) => {
+          const head: PropertyKey | undefined = path[0]
+          return path.length === 0 || onlyKeys.has(String(head))
+        })
       : result.issues[0]
     if (!issue) return undefined
     throw new Refusal(`${type.name}: ${lineOf(issue)}`)
