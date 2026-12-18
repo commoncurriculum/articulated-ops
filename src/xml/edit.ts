@@ -138,8 +138,11 @@ export function parseXmlEdit(schema: Schema, input: unknown): ParsedXmlEdit {
       const allowed = Object.values(schema.nodes)
         .filter(isBlockType)
         .map((node) => `"${node.name}"`)
-        .join(" or ")
-      throw new Refusal(`type must be ${allowed} (was "${parsed.type}")`)
+      throw new Refusal(
+        allowed.length > 0
+          ? `type must be ${allowed.join(" or ")} (was "${parsed.type}")`
+          : `type must be a block type (was "${parsed.type}")`,
+      )
     }
     return { ...parsed, type: nodeType }
   }
@@ -147,10 +150,12 @@ export function parseXmlEdit(schema: Schema, input: unknown): ParsedXmlEdit {
   if (parsed.op === "mark") {
     const markType = own(schema.marks, parsed.mark)
     if (!markType) {
-      const allowed = Object.keys(schema.marks)
-        .map((name) => `"${name}"`)
-        .join(" or ")
-      throw new Refusal(`mark must be ${allowed} (was "${parsed.mark}")`)
+      const allowed = Object.keys(schema.marks).map((name) => `"${name}"`)
+      throw new Refusal(
+        allowed.length > 0
+          ? `mark must be ${allowed.join(" or ")} (was "${parsed.mark}")`
+          : `mark must be a mark type (was "${parsed.mark}")`,
+      )
     }
     if (parsed.action === "remove") {
       return { ...parsed, mark: markType }
