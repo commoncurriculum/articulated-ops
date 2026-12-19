@@ -74,15 +74,17 @@ function resolveRef(root: unknown, ref: string): unknown {
 
 function isObjectSchema(root: unknown, schema: unknown, seen: Set<string>): boolean {
   if (!isRecord(schema)) return false
+  if (schema.type !== undefined) {
+    const typeIsObject = Array.isArray(schema.type)
+      ? schema.type.length > 0 && schema.type.every((t) => t === "object")
+      : schema.type === "object"
+    if (!typeIsObject) return false
+    if (typeof schema.$ref !== "string") return true
+  }
   if (typeof schema.$ref === "string") {
     if (seen.has(schema.$ref)) return false
     seen.add(schema.$ref)
-    if (!isObjectSchema(root, resolveRef(root, schema.$ref), seen)) return false
-  }
-  if (schema.type !== undefined) {
-    return Array.isArray(schema.type)
-      ? schema.type.length > 0 && schema.type.every((t) => t === "object")
-      : schema.type === "object"
+    return isObjectSchema(root, resolveRef(root, schema.$ref), seen)
   }
   if (Array.isArray(schema.allOf)) {
     return schema.allOf.some((branch) => isObjectSchema(root, branch, new Set(seen)))
