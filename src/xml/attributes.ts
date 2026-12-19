@@ -17,7 +17,7 @@ export type AttrSchema =
   | StandardSchemaV1
   | {
       readonly schema: StandardSchemaV1
-      /** Visible attribute names encoded as JSON in XML; all others are verbatim strings. */
+      /** Attribute names encoded as JSON in XML; all others are verbatim strings. */
       readonly json?: readonly string[]
     }
 
@@ -135,15 +135,10 @@ function parseAttributes(
   }
 
   const fields = contracts.get(type)?.fields
-  const visible = fields ? undefined : visibleSpecs(type)
   const parsed: Record<string, unknown> = {}
 
   for (const [name, value] of Object.entries(input)) {
-    const mode: DecodeMode | undefined = fields
-      ? fields.get(name)
-      : Object.hasOwn(visible!, name)
-        ? "string"
-        : undefined
+    const mode = fields?.get(name)
     if (!mode) {
       throw new Refusal(`${type.name}: ${name} must be removed`)
     }
