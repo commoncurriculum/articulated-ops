@@ -1,101 +1,128 @@
 import { type as ark } from "arktype"
 import type { IdList } from "articulated"
-import type { Node as PMNode, Schema } from "prosemirror-model"
+import type { MarkType, NodeType, Node as PMNode, Schema } from "prosemirror-model"
 import type { Transform } from "prosemirror-transform"
 
 import { edit, replaceText, setBlocks } from "../edit"
 import { isBlockType } from "../kind"
+import { Refusal } from "../refusal"
 import { EditTransform } from "../steps"
 import { type AttrContracts, readAttributes, readCompleteAttrs } from "./attributes"
 import type { Xml } from "./read"
 
-// @ark-runtime
 const PositiveInt = ark("number.integer >= 1")
-// @ark-runtime
 const OptPositiveInt = PositiveInt.or("undefined")
-// @ark-runtime
 const AttrEntries = ark({ name: "string", value: "string" }).onUndeclaredKey("reject").array()
-// @ark-runtime
 const OptionalAttrs = AttrEntries.or("undefined")
-// @ark-runtime
 const NonEmptyIds = ark("string[] >= 1")
 
-export function xmlEditSchema(schema: Schema) {
-  const blockTypeNames = Object.values(schema.nodes)
-    .filter(isBlockType)
-    .map((node) => node.name)
-  const markNames = Object.keys(schema.marks)
+const XmlEditSchema = ark
+  .or(
+    {
+      op: "'replace'",
+      in: "string",
+      find: "string",
+      content: "string",
+      "nth?": OptPositiveInt,
+    },
+    {
+      op: "'replace'",
+      in: "string",
+      "find?": "undefined",
+      content: "string",
+      "nth?": "undefined",
+    },
+    ark({
+      op: "'mark'",
+      in: "string",
+      find: "string",
+      action: "'add'",
+      mark: "string",
+      "attrs?": OptionalAttrs,
+      "nth?": OptPositiveInt,
+    }).onUndeclaredKey("reject"),
+    ark({
+      op: "'mark'",
+      in: "string",
+      find: "string",
+      action: "'remove'",
+      mark: "string",
+      "attrs?": "undefined",
+      "nth?": OptPositiveInt,
+    }).onUndeclaredKey("reject"),
+    {
+      op: "'set'",
+      ids: NonEmptyIds,
+      type: "string",
+      "attrs?": OptionalAttrs,
+    },
+    {
+      op: "'set'",
+      ids: NonEmptyIds,
+      "type?": "undefined",
+      attrs: AttrEntries.atLeastLength(1),
+    },
+    {
+      op: "'insert'",
+      at: "'before' | 'after' | 'start' | 'end'",
+      id: "string",
+      content: "string",
+    },
+    { op: "'delete'", ids: NonEmptyIds },
+    ark({ op: "'split'", before: "string", into: "string" }).onUndeclaredKey("reject"),
+    { op: "'join'", first: "string", second: "string", "separator?": "string | undefined" },
+    { op: "'rewrite'", content: "string" },
+  )
+  .onUndeclaredKey("reject")
 
-  // @ark-runtime
-  const BlockType = ark.enumerated(...blockTypeNames).pipe((name) => schema.nodes[name]!)
-  // @ark-runtime
-  const MarkName = ark.enumerated(...markNames)
-  // @ark-runtime
-  const MarkTypeFromName = MarkName.pipe((name) => schema.marks[name]!)
+export type XmlEdit = typeof XmlEditSchema.inferIn
 
-  // @ark-runtime
-  return ark
-    .or(
-      {
-        op: "'replace'",
-        in: "string",
-        find: "string",
-        content: "string",
-        "nth?": OptPositiveInt,
-      },
-      {
-        op: "'replace'",
-        in: "string",
-        "find?": "undefined",
-        content: "string",
-        "nth?": "undefined",
-      },
-      ark({
-        op: "'mark'",
-        in: "string",
-        find: "string",
-        action: "'add'",
-        mark: MarkName,
-        "attrs?": OptionalAttrs,
-        "nth?": OptPositiveInt,
-      }).onUndeclaredKey("reject"),
-      ark({
-        op: "'mark'",
-        in: "string",
-        find: "string",
-        action: "'remove'",
-        mark: MarkTypeFromName,
-        "attrs?": "undefined",
-        "nth?": OptPositiveInt,
-      }).onUndeclaredKey("reject"),
-      {
-        op: "'set'",
-        ids: NonEmptyIds,
-        type: BlockType,
-        "attrs?": OptionalAttrs,
-      },
-      {
-        op: "'set'",
-        ids: NonEmptyIds,
-        "type?": "undefined",
-        attrs: AttrEntries.atLeastLength(1),
-      },
-      {
-        op: "'insert'",
-        at: "'before' | 'after' | 'start' | 'end'",
-        id: "string",
-        content: "string",
-      },
-      { op: "'delete'", ids: NonEmptyIds },
-      ark({ op: "'split'", before: "string", into: "string" }).onUndeclaredKey("reject"),
-      { op: "'join'", first: "string", second: "string", "separator?": "string | undefined" },
-      { op: "'rewrite'", content: "string" },
-    )
-    .onUndeclaredKey("reject")
+type StaticXmlEdit = typeof XmlEditSchema.infer
+type MarkRemoveEdit = Extract<StaticXmlEdit, { op: "mark"; action: "remove" }>
+type SetWithTypeEdit = Extract<StaticXmlEdit, { op: "set"; type: string }>
+
+export type ParsedXmlEdit =
+  | Exclude<StaticXmlEdit, MarkRemoveEdit | SetWithTypeEdit>
+  | (Omit<MarkRemoveEdit, "mark"> & { mark: MarkType })
+  | (Omit<SetWithTypeEdit, "type"> & { type: NodeType })
+
+function formatChoices(names: readonly string[]): string {
+  return names.length ? names.map((name) => `"${name}"`).join(" or ") : "never"
 }
 
-export type XmlEdit = ReturnType<typeof xmlEditSchema>["inferIn"]
-type ParsedXmlEdit = ReturnType<typeof xmlEditSchema>["infer"]
+export function xmlEditParser(schema: Schema): (input: unknown) => ParsedXmlEdit {
+  const blockTypes = new Map(
+    Object.values(schema.nodes)
+      .filter(isBlockType)
+      .map((node) => [node.name, node] as const),
+  )
+  const markTypes = new Map(Object.entries(schema.marks))
+  const blockChoices = formatChoices([...blockTypes.keys()])
+  const markChoices = formatChoices([...markTypes.keys()])
+
+  return (input: unknown): ParsedXmlEdit => {
+    const parsed = XmlEditSchema(input)
+    if (parsed instanceof ark.errors) throw new Refusal(parsed.summary)
+
+    if (parsed.op === "set" && parsed.type !== undefined) {
+      const nodeType = blockTypes.get(parsed.type)
+      if (!nodeType) {
+        throw new Refusal(`type must be ${blockChoices} (was "${parsed.type}")`)
+      }
+      return { ...parsed, type: nodeType }
+    }
+
+    if (parsed.op === "mark") {
+      const markType = markTypes.get(parsed.mark)
+      if (!markType) {
+        throw new Refusal(`mark must be ${markChoices} (was "${parsed.mark}")`)
+      }
+      return parsed.action === "remove" ? { ...parsed, mark: markType } : parsed
+    }
+
+    return parsed
+  }
+}
 
 export function applyXmlEdit(
   xml: Xml,
