@@ -65,17 +65,20 @@ describe("attributes and Standard Schema contracts", () => {
     const figureXml = new Xml({
       schema: typed,
       attrSchemas: {
-        figure: ark({
-          meta: sharedObj.or("null"),
-          secondary: sharedObj.or("null"),
-          width: "number.integer | null",
-          tags: "string[]",
-          alt: "string",
-          kind: "'diagram' | 'photo'",
-          caption: ark("''").or("string"),
-          flag: "boolean",
-          nothing: "null",
-        }),
+        figure: {
+          schema: ark({
+            meta: sharedObj.or("null"),
+            secondary: sharedObj.or("null"),
+            width: "number.integer | null",
+            tags: "string[]",
+            alt: "string",
+            kind: "'diagram' | 'photo'",
+            caption: ark("''").or("string"),
+            flag: "boolean",
+            nothing: "null",
+          }),
+          json: ["meta", "secondary", "width", "tags", "flag", "nothing"],
+        },
         mention: ark({ name: "string" }),
       },
     })
@@ -110,7 +113,7 @@ describe("attributes and Standard Schema contracts", () => {
     expect(made!.attrs).toMatchObject({ width: 300, alt: "42", caption: "7" })
   })
 
-  it("fails fast at Xml construction when contracts are missing, invalid, or ambiguous", () => {
+  it("fails fast at Xml construction when contracts are missing, invalid, or name unknown json attrs", () => {
     const simple = new Schema({
       nodes: {
         doc: { content: "box+" },
@@ -140,51 +143,9 @@ describe("attributes and Standard Schema contracts", () => {
       () =>
         new Xml({
           schema: simple,
-          attrSchemas: { box: ark({}) as unknown as AttrSchema },
+          attrSchemas: { box: { schema: ark({ count: "number" }), json: ["typo"] } },
         }),
-    ).toThrow('Key "count" does not exist')
-
-    expect(
-      () =>
-        new Xml({
-          schema: simple,
-          attrSchemas: { box: ark({ count: "unknown" }) },
-        }),
-    ).toThrow("<box>.count has ambiguous XML type: unknown")
-
-    expect(
-      () =>
-        new Xml({
-          schema: simple,
-          attrSchemas: { box: ark({ "count?": "never" }) },
-        }),
-    ).toThrow("<box>.count accepts no XML value (undefined)")
-
-    expect(
-      () =>
-        new Xml({
-          schema: simple,
-          attrSchemas: { box: ark({ count: "never" }) },
-        }),
-    ).toThrow("<box>.count accepts no XML value (never)")
-
-    for (const nonObject of [ark("string"), ark("string[]")]) {
-      expect(
-        () =>
-          new Xml({
-            schema: simple,
-            attrSchemas: { box: nonObject as unknown as AttrSchema },
-          }),
-      ).toThrow("attrSchema for <box> must be an object schema")
-    }
-
-    expect(
-      () =>
-        new Xml({
-          schema: simple,
-          attrSchemas: { box: ark({ count: "string | number" }) },
-        }),
-    ).toThrow("<box>.count has ambiguous XML type:")
+    ).toThrow('unknown json attr "typo" for <box>')
   })
 
   it("validates with Standard Schema constraints, error paths, and cross-field refinements", () => {
@@ -202,7 +163,10 @@ describe("attributes and Standard Schema contracts", () => {
       (attrs, ctx) =>
         attrs.start <= attrs.end || ctx.reject({ message: "start must not exceed end" }),
     )
-    const rangeXml = new Xml({ schema: crossField, attrSchemas: { range: rangeSchema } })
+    const rangeXml = new Xml({
+      schema: crossField,
+      attrSchemas: { range: { schema: rangeSchema, json: ["start", "end"] } },
+    })
 
     expect(refused(() => rangeXml.blocks('<range start="12" end="5">x</range>'))).toBe(
       "range: start must not exceed end",
@@ -279,11 +243,14 @@ describe("attributes and Standard Schema contracts", () => {
     const strictXml = new Xml({
       schema: strict,
       attrSchemas: {
-        item: ark({
-          id: "string",
-          label: "string",
-          priority: "number.integer",
-        }),
+        item: {
+          schema: ark({
+            id: "string",
+            label: "string",
+            priority: "number.integer",
+          }),
+          json: ["priority"],
+        },
       },
     })
 
@@ -299,30 +266,23 @@ describe("attributes and Standard Schema contracts", () => {
 
   it("supports custom Standard Schema objects and rejects async validators", () => {
     const customSchema: AttrSchema = {
-      "~standard": {
-        version: 1,
-        vendor: "custom",
-        validate(value) {
-          const obj = value as { tag?: unknown; count?: unknown }
-          if (typeof obj.tag !== "string" || obj.tag.length < 2) {
-            return { issues: [{ message: "too short", path: [{ key: "tag" }] }] }
-          }
-          if (typeof obj.count !== "number" || obj.count < 0) {
-            return { issues: [{ message: "must be non-negative", path: ["count"] }] }
-          }
-          return { value: obj }
-        },
-        jsonSchema: {
-          input: () => ({
-            type: "object",
-            properties: {
-              tag: { type: "string" },
-              count: { type: "integer" },
-            },
-          }),
-          output: () => ({}),
+      schema: {
+        "~standard": {
+          version: 1,
+          vendor: "custom",
+          validate(value) {
+            const obj = value as { tag?: unknown; count?: unknown }
+            if (typeof obj.tag !== "string" || obj.tag.length < 2) {
+              return { issues: [{ message: "too short", path: [{ key: "tag" }] }] }
+            }
+            if (typeof obj.count !== "number" || obj.count < 0) {
+              return { issues: [{ message: "must be non-negative", path: ["count"] }] }
+            }
+            return { value: obj }
+          },
         },
       },
+      json: ["count"],
     }
 
     const custom = new Schema({
@@ -346,10 +306,6 @@ describe("attributes and Standard Schema contracts", () => {
         version: 1,
         vendor: "async",
         validate: () => Promise.resolve({ value: {} }),
-        jsonSchema: {
-          input: () => ({ type: "object", properties: { tag: { type: "string" } } }),
-          output: () => ({}),
-        },
       },
     }
     const asyncOne = new Schema({
@@ -388,10 +344,13 @@ describe("attributes and Standard Schema contracts", () => {
       schema,
       attrSchemas: {
         ...attrSchemas,
-        section: ark({
-          color: ark({ "[string]": "unknown" }).or("null"),
-          owner: ark({ id: "string" }).or("null"),
-        }),
+        section: {
+          schema: ark({
+            color: ark({ "[string]": "unknown" }).or("null"),
+            owner: ark({ id: "string" }).or("null"),
+          }),
+          json: ["color", "owner"],
+        },
       },
     })
     const { doc: one, idList: ids } = docWithIds(
@@ -449,9 +408,9 @@ describe("attributes and Standard Schema contracts", () => {
     const sizedXml = new Xml({
       schema: sized,
       attrSchemas: {
-        p: ark({ size: "number" }),
-        q: ark({ size: "number" }),
-        link: ark({ href: "number" }),
+        p: { schema: ark({ size: "number" }), json: ["size"] },
+        q: { schema: ark({ size: "number" }), json: ["size"] },
+        link: { schema: ark({ href: "number" }), json: ["href"] },
       },
     })
     expect(refused(() => sizedXml.blocks('<p size="2">a</p>'))).toBe("<p> size can't be 2")
@@ -559,54 +518,6 @@ describe("attributes and Standard Schema contracts", () => {
     expect(undefXml.write(undefDoc, undefIds)).toBe('<doc>\n  <p id="x:0"></p>\n</doc>')
   })
 
-  it("derives formats through allOf and recursive $ref JSON Schemas", () => {
-    const refSchema: AttrSchema = {
-      "~standard": {
-        version: 1,
-        vendor: "custom",
-        validate: (value) => ({ value }),
-        jsonSchema: {
-          input: () => ({
-            $defs: {
-              Tag: { type: "string" },
-              LinkNode: {
-                type: "object",
-                properties: {
-                  label: { type: "string" },
-                  next: { anyOf: [{ $ref: "#/$defs/LinkNode" }, { type: "null" }] },
-                },
-              },
-            },
-            type: "object",
-            properties: {
-              tag: { allOf: [{ $ref: "#/$defs/Tag" }, { minLength: 2 }] },
-              chain: { $ref: "#/$defs/LinkNode" },
-            },
-          }),
-          output: () => ({}),
-        },
-      },
-    }
-    const graph = new Schema({
-      nodes: {
-        doc: { content: "item+" },
-        item: {
-          content: "text*",
-          attrs: { tag: { default: "" }, chain: { default: null } },
-        },
-        text: {},
-      },
-    })
-    const graphXml = new Xml({ schema: graph, attrSchemas: { item: refSchema } })
-    const [item] = graphXml.blocks(
-      '<item tag="42" chain=\'{"label":"a","next":{"label":"b","next":null}}\'>x</item>',
-    )
-    expect(item!.attrs).toEqual({
-      tag: "42",
-      chain: { label: "a", next: { label: "b", next: null } },
-    })
-  })
-
   it("accepts ArkType object schemas directly and preserves transformed nulls on rewrite", () => {
     const arkDocSchema = new Schema({
       nodes: {
@@ -633,7 +544,12 @@ describe("attributes and Standard Schema contracts", () => {
         .narrow((r) => r.start <= r.end)
         .or("null"),
     })
-    const arkXml = new Xml({ schema: arkDocSchema, attrSchemas: { card: cardContract } })
+    const arkXml = new Xml({
+      schema: arkDocSchema,
+      attrSchemas: {
+        card: { schema: cardContract, json: ["level", "visible", "tags", "range"] },
+      },
+    })
     const card = arkDocSchema.nodes.card.create(
       {
         level: 3,
@@ -691,56 +607,5 @@ describe("attributes and Standard Schema contracts", () => {
     expect(
       normalizingXml.rewrite(`<card id="${normId}" tag="">body</card>`, normDoc, normIds),
     ).toMatchObject([{ attrs: { tag: null } }])
-  })
-
-  it("intersects allOf property constraints and keeps sibling properties alongside combinators", () => {
-    const boxSchema = new Schema({
-      nodes: {
-        doc: { content: "box+" },
-        box: { content: "text*", attrs: { count: { default: 0 } } },
-        text: {},
-      },
-    })
-
-    const intersected: AttrSchema = {
-      "~standard": {
-        version: 1,
-        vendor: "custom",
-        validate: (value) => ({ value }),
-        jsonSchema: {
-          input: () => ({
-            type: "object",
-            allOf: [
-              {
-                type: "object",
-                properties: { count: { anyOf: [{ type: "string" }, { type: "number" }] } },
-              },
-              { type: "object", properties: { count: { type: "number" } } },
-            ],
-          }),
-          output: () => ({}),
-        },
-      },
-    }
-    const intersectedXml = new Xml({ schema: boxSchema, attrSchemas: { box: intersected } })
-    expect(intersectedXml.blocks('<box count="42">x</box>')[0]!.attrs).toEqual({ count: 42 })
-
-    const withSibling: AttrSchema = {
-      "~standard": {
-        version: 1,
-        vendor: "custom",
-        validate: (value) => ({ value }),
-        jsonSchema: {
-          input: () => ({
-            type: "object",
-            properties: { count: { type: "number" } },
-            allOf: [{ required: ["count"] }],
-          }),
-          output: () => ({}),
-        },
-      },
-    }
-    const siblingXml = new Xml({ schema: boxSchema, attrSchemas: { box: withSibling } })
-    expect(siblingXml.blocks('<box count="7">x</box>')[0]!.attrs).toEqual({ count: 7 })
   })
 })

@@ -39,7 +39,7 @@ import { blockToXml, toXml } from "./write"
 
 export interface XmlOptions {
   schema: Schema
-  /** Standard Schema contracts with JSON Schema metadata, keyed by node or mark name. */
+  /** Standard Schema contracts with optional JSON-encoded attribute names, keyed by node or mark name. */
   attrSchemas?: { readonly [type: string]: AttrSchema }
   /** Attrs a new block of a type gets where the XML doesn't write them, such as a fresh id. */
   newBlockAttrs?: (type: NodeType) => Attrs

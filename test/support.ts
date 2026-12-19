@@ -46,13 +46,16 @@ export const schema = new Schema({
 })
 
 export const attrSchemas = {
-  section: ark({
-    color: "string | null = null",
-    owner: ark({ id: "string", "since?": "number" }).or("null").default(null),
-  }),
-  title: ark({ level: "number.integer" }),
-  paragraph: ark({ tags: "string[]" }),
-  heading: ark({ level: "number.integer" }),
+  section: {
+    schema: ark({
+      color: "string | null = null",
+      owner: ark({ id: "string", "since?": "number" }).or("null").default(null),
+    }),
+    json: ["owner"],
+  },
+  title: { schema: ark({ level: "number.integer" }), json: ["level"] },
+  paragraph: { schema: ark({ tags: "string[]" }), json: ["tags"] },
+  heading: { schema: ark({ level: "number.integer" }), json: ["level"] },
   stamp: ark({ serial: "string" }),
   mention: ark({ id: "string | null", name: "string" }),
   highlight: ark({ color: "string" }),

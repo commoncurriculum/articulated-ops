@@ -659,7 +659,7 @@ describe("find, rewrite, splitInto, mark, and refusals", () => {
       schema,
       attrSchemas: {
         ...attrSchemas,
-        link: ark({ href: "number", title: "string | null = null" }),
+        link: { schema: ark({ href: "number", title: "string | null = null" }), json: ["href"] },
       },
     })
     expect(refused(() => numericLinkXml.mark("link", [{ name: "href", value: "5" }]))).toBe(
