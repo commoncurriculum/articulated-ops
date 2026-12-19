@@ -20,10 +20,7 @@ const before = docWithIds(section("T", paragraph(text("pizza cut"))))
 const from = before.doc.resolve(1).posAtIndex(1) + 1
 const to = from + "pizza".length
 const options = {
-  attributeSchema: (type: { name: string }) => {
-    const entry = attrSchemas[type.name as keyof typeof attrSchemas]
-    return entry && "schema" in entry ? entry.schema : entry
-  },
+  attributeSchema: (type: { name: string }) => attrSchemas[type.name as keyof typeof attrSchemas],
 }
 const mark = UpdateSchema.assert({
   type: "changeMark",

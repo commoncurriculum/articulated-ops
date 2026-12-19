@@ -1,4 +1,4 @@
-import type { StandardSchemaV1 } from "@standard-schema/spec"
+import type { StandardJSONSchemaV1, StandardSchemaV1 } from "@standard-schema/spec"
 import { lineOf } from "arktype"
 import { type Attrs, type MarkType, NodeType, type Schema } from "prosemirror-model"
 
@@ -13,13 +13,7 @@ import {
 import { Refusal } from "../refusal"
 import { xmlAttribute } from "./escape"
 
-export type AttrSchema =
-  | StandardSchemaV1
-  | {
-      readonly schema: StandardSchemaV1
-      /** Attribute names encoded as JSON in XML; all others are verbatim strings. */
-      readonly json?: readonly string[]
-    }
+export type AttrSchema = StandardSchemaV1 & StandardJSONSchemaV1
 
 type DecodeMode = "string" | "json"
 
@@ -59,6 +53,134 @@ function visibleDefaults(type: NodeType | MarkType): Record<string, unknown> {
   )
 }
 
+const STRING = 1
+const NULL = 2
+const OTHER = 4
+const ALL = STRING | NULL | OTHER
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+function resolveRef(root: unknown, ref: string): unknown {
+  if (!ref.startsWith("#")) return undefined
+  let current: unknown = root
+  for (const part of ref.slice(1).split("/").filter(Boolean)) {
+    if (!isRecord(current)) return undefined
+    current = current[part.replace(/~1/g, "/").replace(/~0/g, "~")]
+  }
+  return current
+}
+
+function isObjectSchema(root: unknown, schema: unknown, seen: Set<string>): boolean {
+  if (!isRecord(schema)) return false
+  if (typeof schema.$ref === "string") {
+    if (seen.has(schema.$ref)) return false
+    seen.add(schema.$ref)
+    if (!isObjectSchema(root, resolveRef(root, schema.$ref), seen)) return false
+  }
+  if (schema.type !== undefined) {
+    return Array.isArray(schema.type)
+      ? schema.type.length > 0 && schema.type.every((t) => t === "object")
+      : schema.type === "object"
+  }
+  if (Array.isArray(schema.allOf)) {
+    return schema.allOf.some((branch) => isObjectSchema(root, branch, new Set(seen)))
+  }
+  return "properties" in schema || "additionalProperties" in schema
+}
+
+function isRequiredKey(root: unknown, schema: unknown, key: string, seen: Set<string>): boolean {
+  if (!isRecord(schema)) return false
+  if (Array.isArray(schema.required) && schema.required.includes(key)) return true
+  if (typeof schema.$ref === "string" && !seen.has(schema.$ref)) {
+    seen.add(schema.$ref)
+    if (isRequiredKey(root, resolveRef(root, schema.$ref), key, seen)) return true
+  }
+  if (Array.isArray(schema.allOf)) {
+    return schema.allOf.some((branch) => isRequiredKey(root, branch, key, new Set(seen)))
+  }
+  return false
+}
+
+function propertySchemas(
+  root: unknown,
+  schema: unknown,
+  key: string,
+  seen: Set<string>,
+): unknown[] {
+  if (!isRecord(schema)) return []
+  const found: unknown[] = []
+  if (typeof schema.$ref === "string" && !seen.has(schema.$ref)) {
+    seen.add(schema.$ref)
+    found.push(...propertySchemas(root, resolveRef(root, schema.$ref), key, seen))
+  }
+  if (isRecord(schema.properties) && Object.hasOwn(schema.properties, key)) {
+    found.push(schema.properties[key])
+  }
+  if (Array.isArray(schema.allOf)) {
+    for (const branch of schema.allOf) {
+      found.push(...propertySchemas(root, branch, key, new Set(seen)))
+    }
+  }
+  if (
+    found.length === 0 &&
+    schema.additionalProperties !== undefined &&
+    schema.additionalProperties !== false
+  ) {
+    found.push(schema.additionalProperties)
+  }
+  return found
+}
+
+function typeMask(value: unknown): number {
+  if (typeof value === "string") {
+    return value === "string" ? STRING : value === "null" ? NULL : OTHER
+  }
+  if (Array.isArray(value)) return value.reduce((acc, t) => acc | typeMask(t), 0)
+  return ALL
+}
+
+function literalMask(value: unknown): number {
+  return typeof value === "string" ? STRING : value === null ? NULL : OTHER
+}
+
+function classifyAttr(root: unknown, schema: unknown, seen: Set<string>): number {
+  if (schema === false) return 0
+  if (!isRecord(schema)) return ALL
+  if (schema.not === true || (isRecord(schema.not) && Object.keys(schema.not).length === 0)) {
+    return 0
+  }
+
+  let mask = ALL
+  if (typeof schema.$ref === "string") {
+    if (seen.has(schema.$ref)) return 0
+    const next = new Set(seen)
+    next.add(schema.$ref)
+    mask &= classifyAttr(root, resolveRef(root, schema.$ref), next)
+  }
+  if (schema.type !== undefined) mask &= typeMask(schema.type)
+  if ("const" in schema) mask &= literalMask(schema.const)
+  if (Array.isArray(schema.enum)) mask &= schema.enum.reduce((acc, v) => acc | literalMask(v), 0)
+  if (
+    "properties" in schema ||
+    "additionalProperties" in schema ||
+    "items" in schema ||
+    "prefixItems" in schema
+  ) {
+    mask &= OTHER
+  }
+  if (Array.isArray(schema.allOf)) {
+    for (const branch of schema.allOf) mask &= classifyAttr(root, branch, seen)
+  }
+  for (const union of [schema.anyOf, schema.oneOf]) {
+    if (Array.isArray(union)) {
+      mask &= union.reduce((acc, branch) => acc | classifyAttr(root, branch, seen), 0)
+    }
+  }
+  return mask
+}
+
 export function compileAttrContracts(
   schema: Schema,
   attrSchemas: { readonly [type: string]: AttrSchema },
@@ -73,29 +195,48 @@ export function compileAttrContracts(
     const names = Object.keys(visibleSpecs(type))
     if (names.length === 0) continue
 
-    const entry = own(attrSchemas, type.name)
-    if (entry === undefined) {
+    const attrSchema = own(attrSchemas, type.name)
+    if (attrSchema === undefined) {
       throw new Error(`missing attrSchema for <${type.name}> (${names.join(", ")})`)
     }
-    const schemaObj = "schema" in entry ? entry.schema : entry
-    const jsonNames = "schema" in entry ? (entry.json ?? []) : []
-    const standard = schemaObj?.["~standard"]
+    const standard = attrSchema?.["~standard"]
     if (typeof standard?.validate !== "function") {
       throw new Error(`attrSchema for <${type.name}> must implement StandardSchemaV1`)
     }
-
-    const allSpecs = attrSpecs(type)
-    const jsonSet = new Set<string>()
-    for (const name of jsonNames) {
-      if (!Object.hasOwn(allSpecs, name)) {
-        throw new Error(`unknown json attr "${name}" for <${type.name}>`)
-      }
-      jsonSet.add(name)
+    if (typeof standard.jsonSchema?.input !== "function") {
+      throw new Error(`attrSchema for <${type.name}> must implement StandardJSONSchemaV1`)
     }
 
-    const fields = new Map<string, DecodeMode>(
-      names.map((name) => [name, jsonSet.has(name) ? "json" : "string"]),
-    )
+    const root = standard.jsonSchema.input({ target: "draft-2020-12" })
+    if (!isObjectSchema(root, root, new Set())) {
+      throw new Error(`attrSchema for <${type.name}> must be an object schema`)
+    }
+
+    const fields = new Map<string, DecodeMode>()
+    for (const name of names) {
+      const props = propertySchemas(root, root, name, new Set())
+      if (props.length === 0) {
+        throw new Error(`Key "${name}" does not exist on attrSchema for <${type.name}>`)
+      }
+      const mask = props.reduce<number>(
+        (acc, prop) => acc & classifyAttr(root, prop, new Set()),
+        ALL,
+      )
+      if (mask === 0) {
+        const required = isRequiredKey(root, root, name, new Set())
+        throw new Error(
+          `<${type.name}>.${name} accepts no XML value (${required ? "never" : "undefined"})`,
+        )
+      }
+      if ((mask & STRING) !== 0 && (mask & OTHER) !== 0) {
+        const detail = props.every((p) => isRecord(p) && Object.keys(p).length === 0)
+          ? "unknown"
+          : JSON.stringify(props.length === 1 ? props[0] : props)
+        throw new Error(`<${type.name}>.${name} has ambiguous XML type: ${detail}`)
+      }
+      fields.set(name, (mask & STRING) !== 0 ? "string" : "json")
+    }
+
     contracts.set(type, { fields, validate: standard.validate, vendor: standard.vendor })
   }
 
