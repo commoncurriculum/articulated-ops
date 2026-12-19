@@ -605,6 +605,29 @@ describe("attributes and Standard Schema contracts", () => {
       tag: "42",
       chain: { label: "a", next: { label: "b", next: null } },
     })
+
+    const rootRefSchema: AttrSchema = {
+      "~standard": {
+        version: 1,
+        vendor: "custom",
+        validate: (value) => ({ value }),
+        jsonSchema: {
+          input: () => ({
+            $defs: {
+              Item: {
+                type: "object",
+                properties: { tag: { type: "string" }, chain: { type: "integer" } },
+              },
+            },
+            $ref: "#/$defs/Item",
+          }),
+          output: () => ({}),
+        },
+      },
+    }
+    const rootRefXml = new Xml({ schema: graph, attrSchemas: { item: rootRefSchema } })
+    const [refItem] = rootRefXml.blocks('<item tag="42" chain="7">x</item>')
+    expect(refItem!.attrs).toEqual({ tag: "42", chain: 7 })
   })
 
   it("accepts ArkType object schemas directly and preserves transformed nulls on rewrite", () => {

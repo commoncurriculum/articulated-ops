@@ -1,5 +1,5 @@
 import type { StandardJSONSchemaV1, StandardSchemaV1 } from "@standard-schema/spec"
-import { fromJsonSchema, lineOf, type Type, type as ark } from "arktype"
+import { lineOf } from "arktype"
 import { type Attrs, type MarkType, NodeType, type Schema } from "prosemirror-model"
 
 import {
@@ -15,9 +15,12 @@ import { xmlAttribute } from "./escape"
 
 export type AttrSchema = StandardSchemaV1 & StandardJSONSchemaV1
 
+type DecodeMode = "string" | "json"
+
 interface AttrContract {
-  readonly decode: Type<Record<string, unknown>>
-  readonly validate: Type
+  readonly fields: ReadonlyMap<string, DecodeMode>
+  readonly validate: StandardSchemaV1["~standard"]["validate"]
+  readonly vendor: string
 }
 
 export type AttrContracts = ReadonlyMap<NodeType | MarkType, AttrContract>
@@ -50,29 +53,134 @@ function visibleDefaults(type: NodeType | MarkType): Record<string, unknown> {
   )
 }
 
-// @ark-runtime
-const ARRAY_TYPE = ark("unknown[]")
-// @ark-runtime
-const OBJECT_TYPE = ark.object.as<Record<string, unknown>>()
-// @ark-runtime
-const TEXT_ATTR_TYPE = ark("string | null | undefined")
-// @ark-runtime
-const JSON_VALUE = ark.keywords.string.json.parse
-function attributeDecoder(fields: Record<string, unknown>): Type<Record<string, unknown>> {
-  // @ark-runtime
-  return ark.raw(fields).onUndeclaredKey("reject").as<Record<string, unknown>>()
+const STRING = 1
+const NULL = 2
+const OTHER = 4
+const ALL = STRING | NULL | OTHER
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
 }
 
-const NO_ATTRS = attributeDecoder({})
-
-// @ark-runtime
-function xmlAttributeType(prop: Type, owner: string, name: string) {
-  if (prop.equals(ark.never) || prop.equals(ark.undefined)) {
-    throw new Error(`<${owner}>.${name} accepts no XML value (${prop.expression})`)
+function resolveRef(root: unknown, ref: string): unknown {
+  if (!ref.startsWith("#")) return undefined
+  let current: unknown = root
+  for (const part of ref.slice(1).split("/").filter(Boolean)) {
+    if (!isRecord(current)) return undefined
+    current = current[part.replace(/~1/g, "/").replace(/~0/g, "~")]
   }
-  if (!prop.overlaps(ark.string)) return JSON_VALUE
-  if (prop.extends(TEXT_ATTR_TYPE)) return ark.string
-  throw new Error(`<${owner}>.${name} has ambiguous XML type: ${prop.expression}`)
+  return current
+}
+
+function isObjectSchema(root: unknown, schema: unknown, seen: Set<string>): boolean {
+  if (!isRecord(schema)) return false
+  if (schema.type !== undefined) {
+    const typeIsObject = Array.isArray(schema.type)
+      ? schema.type.length > 0 && schema.type.every((t) => t === "object")
+      : schema.type === "object"
+    if (!typeIsObject) return false
+    if (typeof schema.$ref !== "string") return true
+  }
+  if (typeof schema.$ref === "string") {
+    if (seen.has(schema.$ref)) return false
+    seen.add(schema.$ref)
+    return isObjectSchema(root, resolveRef(root, schema.$ref), seen)
+  }
+  if (Array.isArray(schema.allOf)) {
+    return schema.allOf.some((branch) => isObjectSchema(root, branch, new Set(seen)))
+  }
+  return "properties" in schema || "additionalProperties" in schema
+}
+
+function isRequiredKey(root: unknown, schema: unknown, key: string, seen: Set<string>): boolean {
+  if (!isRecord(schema)) return false
+  if (Array.isArray(schema.required) && schema.required.includes(key)) return true
+  if (typeof schema.$ref === "string" && !seen.has(schema.$ref)) {
+    seen.add(schema.$ref)
+    if (isRequiredKey(root, resolveRef(root, schema.$ref), key, seen)) return true
+  }
+  if (Array.isArray(schema.allOf)) {
+    return schema.allOf.some((branch) => isRequiredKey(root, branch, key, new Set(seen)))
+  }
+  return false
+}
+
+function propertySchemas(
+  root: unknown,
+  schema: unknown,
+  key: string,
+  seen: Set<string>,
+): unknown[] {
+  if (!isRecord(schema)) return []
+  const found: unknown[] = []
+  if (typeof schema.$ref === "string" && !seen.has(schema.$ref)) {
+    seen.add(schema.$ref)
+    found.push(...propertySchemas(root, resolveRef(root, schema.$ref), key, seen))
+  }
+  if (isRecord(schema.properties) && Object.hasOwn(schema.properties, key)) {
+    found.push(schema.properties[key])
+  }
+  if (Array.isArray(schema.allOf)) {
+    for (const branch of schema.allOf) {
+      found.push(...propertySchemas(root, branch, key, new Set(seen)))
+    }
+  }
+  if (
+    found.length === 0 &&
+    schema.additionalProperties !== undefined &&
+    schema.additionalProperties !== false
+  ) {
+    found.push(schema.additionalProperties)
+  }
+  return found
+}
+
+function typeMask(value: unknown): number {
+  if (typeof value === "string") {
+    return value === "string" ? STRING : value === "null" ? NULL : OTHER
+  }
+  if (Array.isArray(value)) return value.reduce((acc, t) => acc | typeMask(t), 0)
+  return ALL
+}
+
+function literalMask(value: unknown): number {
+  return typeof value === "string" ? STRING : value === null ? NULL : OTHER
+}
+
+function classifyAttr(root: unknown, schema: unknown, seen: Set<string>): number {
+  if (schema === false) return 0
+  if (!isRecord(schema)) return ALL
+  if (schema.not === true || (isRecord(schema.not) && Object.keys(schema.not).length === 0)) {
+    return 0
+  }
+
+  let mask = ALL
+  if (typeof schema.$ref === "string") {
+    if (seen.has(schema.$ref)) return 0
+    const next = new Set(seen)
+    next.add(schema.$ref)
+    mask &= classifyAttr(root, resolveRef(root, schema.$ref), next)
+  }
+  if (schema.type !== undefined) mask &= typeMask(schema.type)
+  if ("const" in schema) mask &= literalMask(schema.const)
+  if (Array.isArray(schema.enum)) mask &= schema.enum.reduce((acc, v) => acc | literalMask(v), 0)
+  if (
+    "properties" in schema ||
+    "additionalProperties" in schema ||
+    "items" in schema ||
+    "prefixItems" in schema
+  ) {
+    mask &= OTHER
+  }
+  if (Array.isArray(schema.allOf)) {
+    for (const branch of schema.allOf) mask &= classifyAttr(root, branch, seen)
+  }
+  for (const union of [schema.anyOf, schema.oneOf]) {
+    if (Array.isArray(union)) {
+      mask &= union.reduce((acc, branch) => acc | classifyAttr(root, branch, seen), 0)
+    }
+  }
+  return mask
 }
 
 export function compileAttrContracts(
@@ -93,35 +201,45 @@ export function compileAttrContracts(
     if (attrSchema === undefined) {
       throw new Error(`missing attrSchema for <${type.name}> (${names.join(", ")})`)
     }
-    if (typeof attrSchema?.["~standard"]?.validate !== "function") {
+    const standard = attrSchema?.["~standard"]
+    if (typeof standard?.validate !== "function") {
       throw new Error(`attrSchema for <${type.name}> must implement StandardSchemaV1`)
     }
-
-    // @ark-runtime
-    const parsed = fromJsonSchema(attrSchema)
-    // @ark-runtime
-    const objectType =
-      !parsed.equals(ark.never) && !parsed.extends(ARRAY_TYPE)
-        ? parsed.ifExtends(OBJECT_TYPE)
-        : undefined
-    if (!objectType) {
-      throw new Error(
-        `attrSchema for <${type.name}> must be an object schema (${parsed.expression})`,
-      )
+    if (typeof standard.jsonSchema?.input !== "function") {
+      throw new Error(`attrSchema for <${type.name}> must implement StandardJSONSchemaV1`)
     }
 
-    // @ark-runtime
-    contracts.set(type, {
-      decode: attributeDecoder(
-        Object.fromEntries(
-          names.map((name) => [
-            `${name}?`,
-            xmlAttributeType(objectType.get(name), type.name, name),
-          ]),
-        ),
-      ),
-      validate: ark.raw(attrSchema),
-    })
+    const root = standard.jsonSchema.input({ target: "draft-2020-12" })
+    if (!isObjectSchema(root, root, new Set())) {
+      throw new Error(`attrSchema for <${type.name}> must be an object schema`)
+    }
+
+    const fields = new Map<string, DecodeMode>()
+    for (const name of names) {
+      const props = propertySchemas(root, root, name, new Set())
+      if (props.length === 0) {
+        throw new Error(`Key "${name}" does not exist on attrSchema for <${type.name}>`)
+      }
+      const mask = props.reduce<number>(
+        (acc, prop) => acc & classifyAttr(root, prop, new Set()),
+        ALL,
+      )
+      if (mask === 0) {
+        const required = isRequiredKey(root, root, name, new Set())
+        throw new Error(
+          `<${type.name}>.${name} accepts no XML value (${required ? "never" : "undefined"})`,
+        )
+      }
+      if ((mask & STRING) !== 0 && (mask & OTHER) !== 0) {
+        const detail = props.every((p) => isRecord(p) && Object.keys(p).length === 0)
+          ? "unknown"
+          : JSON.stringify(props.length === 1 ? props[0] : props)
+        throw new Error(`<${type.name}>.${name} has ambiguous XML type: ${detail}`)
+      }
+      fields.set(name, (mask & STRING) !== 0 ? "string" : "json")
+    }
+
+    contracts.set(type, { fields, validate: standard.validate, vendor: standard.vendor })
   }
 
   return contracts
@@ -159,19 +277,44 @@ function parseAttributes(
     input[name] = value
   }
 
-  let decode = contracts.get(type)?.decode
-  if (!decode) {
-    const names = Object.keys(visibleSpecs(type))
-    decode = names.length
-      ? // @ark-runtime
-        attributeDecoder(Object.fromEntries(names.map((name) => [`${name}?`, ark.string])))
-      : NO_ATTRS
+  const fields = contracts.get(type)?.fields
+  const parsed: Record<string, unknown> = {}
+
+  for (const [name, value] of Object.entries(input)) {
+    const mode = fields?.get(name)
+    if (!mode) {
+      throw new Refusal(`${type.name}: ${name} must be removed`)
+    }
+    if (mode === "json") {
+      try {
+        parsed[name] = JSON.parse(value)
+      } catch {
+        throw new Refusal(`${type.name}: ${name} must be a JSON string`)
+      }
+    } else {
+      parsed[name] = value
+    }
   }
-  const parsed = decode(input)
-  if (parsed instanceof ark.errors) {
-    throw new Refusal(`${type.name}: ${lineOf(parsed.issues[0]!)}`)
-  }
-  return { ...parsed }
+
+  return parsed
+}
+
+function issuePathKeys(
+  path: readonly (PropertyKey | StandardSchemaV1.PathSegment)[] | undefined,
+): PropertyKey[] {
+  if (!path) return []
+  return path.map((segment) =>
+    typeof segment === "object" && segment !== null ? segment.key : segment,
+  )
+}
+
+function formatIssue(issue: StandardSchemaV1.Issue, vendor: string): string {
+  if (vendor === "arktype") return lineOf(issue as Parameters<typeof lineOf>[0])
+  const keys = issuePathKeys(issue.path)
+  if (keys.length === 0) return issue.message
+  const prefix = keys.map(String).join(".")
+  if (issue.message.startsWith(prefix)) return issue.message
+  return `${prefix}: ${issue.message}`
 }
 
 function validateAttrs(
@@ -180,19 +323,23 @@ function validateAttrs(
   contract: AttrContract,
   onlyKeys?: ReadonlySet<string>,
 ): Record<string, unknown> | undefined {
-  const result: unknown = contract.validate(candidate)
-  if (result instanceof ark.errors) {
+  const result = contract.validate(candidate)
+  if (result instanceof Promise) {
+    throw new Error("Standard Schema definitions must validate synchronously")
+  }
+  if (result.issues) {
     const issue = onlyKeys
-      ? result.issues.find(({ path }) => {
-          const head: PropertyKey | undefined = path[0]
-          return path.length === 0 || onlyKeys.has(String(head))
+      ? result.issues.find((entry) => {
+          const keys = issuePathKeys(entry.path)
+          return keys.length === 0 || onlyKeys.has(String(keys[0]))
         })
       : result.issues[0]
     if (!issue) return undefined
-    throw new Refusal(`${type.name}: ${lineOf(issue)}`)
+    throw new Refusal(`${type.name}: ${formatIssue(issue, contract.vendor)}`)
   }
-  return typeof result === "object" && result !== null && !Array.isArray(result)
-    ? (result as Record<string, unknown>)
+  const value = result.value
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
     : undefined
 }
 
