@@ -692,4 +692,55 @@ describe("attributes and Standard Schema contracts", () => {
       normalizingXml.rewrite(`<card id="${normId}" tag="">body</card>`, normDoc, normIds),
     ).toMatchObject([{ attrs: { tag: null } }])
   })
+
+  it("intersects allOf property constraints and keeps sibling properties alongside combinators", () => {
+    const boxSchema = new Schema({
+      nodes: {
+        doc: { content: "box+" },
+        box: { content: "text*", attrs: { count: { default: 0 } } },
+        text: {},
+      },
+    })
+
+    const intersected: AttrSchema = {
+      "~standard": {
+        version: 1,
+        vendor: "custom",
+        validate: (value) => ({ value }),
+        jsonSchema: {
+          input: () => ({
+            type: "object",
+            allOf: [
+              {
+                type: "object",
+                properties: { count: { anyOf: [{ type: "string" }, { type: "number" }] } },
+              },
+              { type: "object", properties: { count: { type: "number" } } },
+            ],
+          }),
+          output: () => ({}),
+        },
+      },
+    }
+    const intersectedXml = new Xml({ schema: boxSchema, attrSchemas: { box: intersected } })
+    expect(intersectedXml.blocks('<box count="42">x</box>')[0]!.attrs).toEqual({ count: 42 })
+
+    const withSibling: AttrSchema = {
+      "~standard": {
+        version: 1,
+        vendor: "custom",
+        validate: (value) => ({ value }),
+        jsonSchema: {
+          input: () => ({
+            type: "object",
+            properties: { count: { type: "number" } },
+            allOf: [{ required: ["count"] }],
+          }),
+          output: () => ({}),
+        },
+      },
+    }
+    const siblingXml = new Xml({ schema: boxSchema, attrSchemas: { box: withSibling } })
+    expect(siblingXml.blocks('<box count="7">x</box>')[0]!.attrs).toEqual({ count: 7 })
+  })
 })

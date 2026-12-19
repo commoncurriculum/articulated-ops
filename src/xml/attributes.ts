@@ -78,6 +78,15 @@ function isObjectRootSchema(
   if (typeof node === "boolean") return false
   if (seen.has(node)) return true
   seen.add(node)
+  if (node.type === "object") return true
+  if (node.type !== undefined) return false
+  if (
+    isJsonSchemaObject(node.properties) ||
+    node.additionalProperties !== undefined ||
+    isJsonSchemaObject(node.patternProperties)
+  ) {
+    return true
+  }
   if (typeof node.$ref === "string") {
     const target = resolveRef(root, node.$ref)
     return target !== undefined && isObjectRootSchema(root, target, seen)
@@ -97,18 +106,16 @@ function isObjectRootSchema(
       (b) => (typeof b === "boolean" || isJsonSchemaObject(b)) && isObjectRootSchema(root, b, seen),
     )
   }
-  if (node.type === "object") return true
-  if (node.type !== undefined) return false
-  return (
-    isJsonSchemaObject(node.properties) ||
-    node.additionalProperties !== undefined ||
-    isJsonSchemaObject(node.patternProperties)
-  )
+  return false
 }
 
 interface PropertyLookup {
-  readonly schemas: JsonSchemaNode[]
+  readonly schema: JsonSchemaNode
   readonly required: boolean
+}
+
+function combineAllOf(schemas: JsonSchemaNode[]): JsonSchemaNode {
+  return schemas.length === 1 ? schemas[0]! : { allOf: schemas }
 }
 
 function lookupProperty(
@@ -119,61 +126,69 @@ function lookupProperty(
 ): PropertyLookup | undefined {
   if (typeof node === "boolean" || seen.has(node)) return undefined
   seen.add(node)
+
+  const parts: JsonSchemaNode[] = []
+  let required = Array.isArray(node.required) && node.required.includes(name)
+
   if (typeof node.$ref === "string") {
     const target = resolveRef(root, node.$ref)
-    return target !== undefined ? lookupProperty(root, target, name, seen) : undefined
-  }
-  if (Array.isArray(node.anyOf) || Array.isArray(node.oneOf)) {
-    const branches = (node.anyOf ?? node.oneOf) as JsonSchemaNode[]
-    const found: PropertyLookup[] = []
-    for (const branch of branches) {
-      const hit = lookupProperty(root, branch, name, new Set(seen))
-      if (hit) found.push(hit)
-    }
-    if (found.length === 0) return undefined
-    return {
-      schemas: found.flatMap((h) => h.schemas),
-      required: found.length === branches.length && found.every((h) => h.required),
+    const hit = target !== undefined ? lookupProperty(root, target, name, new Set(seen)) : undefined
+    if (hit) {
+      parts.push(hit.schema)
+      required ||= hit.required
     }
   }
-  if (Array.isArray(node.allOf)) {
-    const found: PropertyLookup[] = []
-    for (const branch of node.allOf as JsonSchemaNode[]) {
-      const hit = lookupProperty(root, branch, name, new Set(seen))
-      if (hit) found.push(hit)
-    }
-    if (found.length === 0) return undefined
-    return {
-      schemas: found.flatMap((h) => h.schemas),
-      required: found.some((h) => h.required),
-    }
-  }
-  const required = Array.isArray(node.required) && node.required.includes(name)
+
   if (isJsonSchemaObject(node.properties) && Object.hasOwn(node.properties, name)) {
     const prop = node.properties[name]
-    if (typeof prop === "boolean" || isJsonSchemaObject(prop)) {
-      return { schemas: [prop], required }
-    }
-  }
-  if (isJsonSchemaObject(node.patternProperties)) {
-    const matches: JsonSchemaNode[] = []
+    if (typeof prop === "boolean" || isJsonSchemaObject(prop)) parts.push(prop)
+  } else if (isJsonSchemaObject(node.patternProperties)) {
     for (const [pattern, schema] of Object.entries(node.patternProperties)) {
       if (
         new RegExp(pattern).test(name) &&
         (typeof schema === "boolean" || isJsonSchemaObject(schema))
       ) {
-        matches.push(schema)
+        parts.push(schema)
       }
     }
-    if (matches.length > 0) return { schemas: matches, required }
+  } else if (typeof node.additionalProperties === "boolean") {
+    if (node.additionalProperties) parts.push(true)
+  } else if (isJsonSchemaObject(node.additionalProperties)) {
+    parts.push(node.additionalProperties)
   }
-  if (typeof node.additionalProperties === "boolean") {
-    return node.additionalProperties ? { schemas: [true], required } : undefined
+
+  if (Array.isArray(node.allOf)) {
+    for (const branch of node.allOf as JsonSchemaNode[]) {
+      const hit = lookupProperty(root, branch, name, new Set(seen))
+      if (hit) {
+        parts.push(hit.schema)
+        required ||= hit.required
+      } else if (
+        isJsonSchemaObject(branch) &&
+        Array.isArray(branch.required) &&
+        branch.required.includes(name)
+      ) {
+        required = true
+      }
+    }
   }
-  if (isJsonSchemaObject(node.additionalProperties)) {
-    return { schemas: [node.additionalProperties], required }
+
+  for (const key of ["anyOf", "oneOf"] as const) {
+    const branches = node[key]
+    if (!Array.isArray(branches) || branches.length === 0) continue
+    const found: PropertyLookup[] = []
+    for (const branch of branches as JsonSchemaNode[]) {
+      const hit = lookupProperty(root, branch, name, new Set(seen))
+      if (hit) found.push(hit)
+    }
+    if (found.length > 0) {
+      parts.push(found.length === 1 ? found[0]!.schema : { anyOf: found.map((h) => h.schema) })
+      if (found.length === branches.length && found.every((h) => h.required)) required = true
+    }
   }
-  return undefined
+
+  if (parts.length === 0) return undefined
+  return { schema: combineAllOf(parts), required }
 }
 
 interface ValueDomain {
@@ -297,10 +312,7 @@ function classifyXmlAttribute(
   owner: string,
   name: string,
 ): DecodeMode {
-  let domain = emptyDomain()
-  for (const branch of lookup.schemas) {
-    domain = unionDomain(domain, valueDomain(root, branch))
-  }
+  const domain = valueDomain(root, lookup.schema)
   if (!domain.string && !domain.nonString && !domain.null) {
     const label = lookup.required ? "never" : "undefined"
     throw new Error(`<${owner}>.${name} accepts no XML value (${label})`)
@@ -308,11 +320,9 @@ function classifyXmlAttribute(
   if (!domain.string) return "json"
   if (!domain.nonString) return "string"
   const desc =
-    lookup.schemas.length === 1 &&
-    isJsonSchemaObject(lookup.schemas[0]) &&
-    isEmptySchemaObject(lookup.schemas[0])
+    isJsonSchemaObject(lookup.schema) && isEmptySchemaObject(lookup.schema)
       ? "unknown"
-      : JSON.stringify(lookup.schemas.length === 1 ? lookup.schemas[0] : lookup.schemas)
+      : JSON.stringify(lookup.schema)
   throw new Error(`<${owner}>.${name} has ambiguous XML type: ${desc}`)
 }
 
