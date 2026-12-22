@@ -117,7 +117,9 @@ export const UpdateSchema = ark
       /** Boxed so an expected `undefined` survives JSON as `{}`. */
       "expected?": ark({ "+": "reject", "value?": "unknown" }).narrow((v, ctx) => {
         const proto = Object.getPrototypeOf(v)
-        return proto === Object.prototype || proto === null || ctx.mustBe("a plain object")
+        return (
+          proto === null || Object.getPrototypeOf(proto) === null || ctx.mustBe("a plain object")
+        )
       }),
       attr: "string",
       "value?": "unknown",

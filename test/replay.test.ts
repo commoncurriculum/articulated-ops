@@ -545,6 +545,12 @@ describe("boxed nodeAttr expected and undefined attr values across JSON", () => 
       ["a"],
       { foo: 1 },
       { value: 1, extra: 2 },
+      new Date(),
+      /a/,
+      new Map(),
+      () => {},
+      new Number(1),
+      JSON.parse('{"__proto__":{"a":1}}'),
     ]) {
       expect(() =>
         UpdateSchema.assert({
@@ -556,5 +562,57 @@ describe("boxed nodeAttr expected and undefined attr values across JSON", () => 
         }),
       ).toThrow()
     }
+
+    const foreignRealmProto = Object.create(null)
+    for (const goodExpected of [
+      {},
+      { value: undefined },
+      Object.create(null),
+      Object.create(foreignRealmProto),
+      Object.assign(Object.create(foreignRealmProto), { value: 2 }),
+    ]) {
+      expect(() =>
+        UpdateSchema.assert({
+          type: "nodeAttr",
+          elementId: idList.at(0),
+          expected: goodExpected,
+          attr: "indent",
+          value: 2,
+        }),
+      ).not.toThrow()
+    }
+  })
+
+  it("refuses managedBlockAttrs mutations on docAttr in applyUpdatesAtomic", () => {
+    const managedDocSchema = new Schema({
+      nodes: {
+        doc: {
+          content: "item+",
+          managedBlockAttrs: ["owner"],
+          attrs: { owner: { default: "host" } },
+        },
+        item: { content: "text*" },
+        text: {},
+      },
+    })
+    const managedDoc = managedDocSchema.node("doc", { owner: "host" }, [
+      managedDocSchema.node("item", null, [managedDocSchema.text("hello")]),
+    ])
+    const ids = IdList.new().insertAfter(
+      null,
+      { bunchId: "base.0", counter: 0 },
+      managedDoc.content.size,
+    )
+    const update = { type: "docAttr", attr: "owner", value: "evil" } as const
+    const result = applyUpdatesAtomic(
+      [update],
+      { doc: managedDoc, idList: ids },
+      { attributeSchema: () => undefined },
+    )
+    expect(result).toEqual({
+      ok: false,
+      reason: "Cannot change managed attribute owner",
+      update,
+    })
   })
 })

@@ -13,7 +13,7 @@ import {
   Transform,
 } from "prosemirror-transform"
 
-import { deepEqual } from "./attrs"
+import { deepEqual, own } from "./attrs"
 import { checkManagedAttrs, type AllowInitialAttribute } from "./managed-attrs"
 import { Refusal } from "./refusal"
 import type { ReplaceAroundRange, ReplaceRange, TargetIds, Update } from "./updates"
@@ -196,7 +196,10 @@ function applyOne<U extends Update>(
         if (strict) {
           const node = tr.doc.nodeAt(pos)
           assertDeclaredAttr(node, update.attr)
-          if (update.expected && !deepEqual(node?.attrs[update.attr], update.expected.value))
+          if (
+            update.expected &&
+            !deepEqual(node?.attrs[update.attr], own(update.expected, "value"))
+          )
             throw new Refusal("attribute changed: " + update.attr)
           if (node?.type.spec.managedBlockAttrs?.includes(update.attr))
             throw new Refusal("Cannot change managed attribute " + update.attr)
@@ -215,7 +218,11 @@ function applyOne<U extends Update>(
       return ids
     }
     case "docAttr":
-      if (strict) assertDeclaredAttr(tr.doc, update.attr)
+      if (strict) {
+        assertDeclaredAttr(tr.doc, update.attr)
+        if (tr.doc.type.spec.managedBlockAttrs?.includes(update.attr))
+          throw new Refusal("Cannot change managed attribute " + update.attr)
+      }
       applyStep(tr, new DocAttrStep(update.attr, update.value), strict)
       return ids
   }
