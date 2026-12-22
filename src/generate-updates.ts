@@ -127,20 +127,26 @@ export function generateUpdates<M extends object>(
         action: step instanceof AddNodeMarkStep ? "add" : "remove",
       })
     } else if (step instanceof AttrStep) {
+      const expected = captureTargets
+        ? (() => {
+            const current = doc.nodeAt(step.pos)!.attrs[step.attr]
+            return current === undefined ? {} : { value: current }
+          })()
+        : undefined
       updates.push({
         ...fields,
         type: "nodeAttr",
         elementId: idList.at(step.pos),
-        ...(captureTargets && { expected: doc.nodeAt(step.pos)!.attrs[step.attr] }),
+        ...(expected !== undefined && { expected }),
         attr: step.attr,
-        value: step.value,
+        ...(step.value !== undefined && { value: step.value }),
       })
     } else if (step instanceof DocAttrStep) {
       updates.push({
         ...fields,
         type: "docAttr",
         attr: step.attr,
-        value: step.value,
+        ...(step.value !== undefined && { value: step.value }),
       })
     } else {
       if (!onUnsupportedStep) throw new Error("Unsupported ProseMirror step")

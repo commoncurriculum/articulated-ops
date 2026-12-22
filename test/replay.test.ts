@@ -1,9 +1,25 @@
+import { type as ark } from "arktype"
 import { ElementIdGenerator, IdList } from "articulated"
 import { Fragment, Slice, Schema, type Node } from "prosemirror-model"
-import { AddMarkStep, ReplaceAroundStep, ReplaceStep, Transform } from "prosemirror-transform"
+import {
+  AddMarkStep,
+  AttrStep,
+  DocAttrStep,
+  ReplaceAroundStep,
+  ReplaceStep,
+  Transform,
+} from "prosemirror-transform"
 import { describe, expect, it } from "vitest"
 
-import { applyUpdatesAtomic, captureTargetIds, edit, generateUpdates, UpdateSchema } from "../src"
+import {
+  applyUpdatesAtomic,
+  captureTargetIds,
+  edit,
+  generateUpdates,
+  hasUpdateTargets,
+  replayUpdates,
+  UpdateSchema,
+} from "../src"
 import { Xml } from "../src/xml"
 import {
   applyTransform,
@@ -353,5 +369,250 @@ describe("managed attributes", () => {
     if (update.type !== "replaceAround" || !update.slice) throw new Error("expected retype")
     update.slice.content[0]!.attrs = { owner: "host" }
     expect(applyUpdatesAtomic(updates, { doc, idList }, policy).ok).toBe(false)
+  })
+})
+
+describe("boxed nodeAttr expected and undefined attr values across JSON", () => {
+  const local = new Schema({
+    nodes: {
+      doc: {
+        content: "item+",
+        attrs: { meta: { default: undefined } },
+      },
+      item: {
+        content: "text*",
+        attrs: {
+          indent: { default: undefined },
+          label: { default: null },
+        },
+      },
+      text: {},
+    },
+  })
+  const doc = local.node("doc", null, [local.node("item", null, local.text("alpha"))])
+  const idList = IdList.new().insertAfter(null, { bunchId: "base", counter: 0 }, doc.content.size)
+  const localOpts = { attributeSchema: () => undefined }
+  const roundTrip = (updates: unknown) =>
+    UpdateSchema.array().assert(JSON.parse(JSON.stringify(updates)))
+
+  it("boxes undefined expected as {} across JSON and refuses concurrent changes", () => {
+    const tr = new Transform(doc).step(new AttrStep(0, "indent", 2))
+    const wire = roundTrip(updatesFrom(tr, idList))
+    expect(wire).toEqual([
+      {
+        type: "nodeAttr",
+        elementId: idList.at(0),
+        expected: {},
+        attr: "indent",
+        value: 2,
+      },
+    ])
+    expect(hasUpdateTargets(wire[0]!)).toBe(true)
+
+    const applied = applyUpdatesAtomic(wire, { doc, idList }, localOpts)
+    expect(applied.ok && applied.doc.firstChild?.attrs.indent).toBe(2)
+
+    const concurrentDoc = local.node("doc", null, [
+      local.node("item", { indent: 1 }, local.text("alpha")),
+    ])
+    expect(applyUpdatesAtomic(wire, { doc: concurrentDoc, idList }, localOpts)).toMatchObject({
+      ok: false,
+      reason: "attribute changed: indent",
+    })
+  })
+
+  it("distinguishes expected { value: null } from expected {} (undefined)", () => {
+    const tr = new Transform(doc).step(new AttrStep(0, "label", "x"))
+    const wire = roundTrip(updatesFrom(tr, idList))
+    expect(wire).toEqual([
+      {
+        type: "nodeAttr",
+        elementId: idList.at(0),
+        expected: { value: null },
+        attr: "label",
+        value: "x",
+      },
+    ])
+    expect(hasUpdateTargets(wire[0]!)).toBe(true)
+
+    const withNullIndent = local.node("doc", null, [
+      local.node("item", { indent: null }, local.text("alpha")),
+    ])
+    const expectUndefined = roundTrip(
+      updatesFrom(new Transform(doc).step(new AttrStep(0, "indent", 2)), idList),
+    )
+    expect(
+      applyUpdatesAtomic(expectUndefined, { doc: withNullIndent, idList }, localOpts),
+    ).toMatchObject({ ok: false, reason: "attribute changed: indent" })
+
+    const expectNull = UpdateSchema.assert({
+      type: "nodeAttr",
+      elementId: idList.at(0),
+      expected: { value: null },
+      attr: "indent",
+      value: 2,
+    })
+    expect(applyUpdatesAtomic([expectNull], { doc, idList }, localOpts)).toMatchObject({
+      ok: false,
+      reason: "attribute changed: indent",
+    })
+  })
+
+  it("round-trips clearing nodeAttr and docAttr back to undefined via JSON, XML rewrite, and non-strict replay", () => {
+    const indented = local.node("doc", { meta: "v1" }, [
+      local.node("item", { indent: 2 }, local.text("alpha")),
+    ])
+    const tr = new Transform(indented)
+      .step(new AttrStep(0, "indent", undefined))
+      .step(new DocAttrStep("meta", undefined))
+    const wire = roundTrip(updatesFrom(tr, idList))
+    expect(wire).toEqual([
+      {
+        type: "nodeAttr",
+        elementId: idList.at(0),
+        expected: { value: 2 },
+        attr: "indent",
+      },
+      {
+        type: "docAttr",
+        attr: "meta",
+      },
+    ])
+    expect(hasUpdateTargets(wire[0]!)).toBe(true)
+    const applied = applyUpdatesAtomic(wire, { doc: indented, idList }, localOpts)
+    expect(applied.ok && applied.doc.firstChild?.attrs.indent).toBeUndefined()
+    expect(applied.ok && applied.doc.attrs.meta).toBeUndefined()
+
+    const nonStrictTr = new Transform(indented)
+    replayUpdates(wire, nonStrictTr, idList, {
+      onError: (err) => {
+        throw err
+      },
+    })
+    expect(nonStrictTr.doc.firstChild?.attrs.indent).toBeUndefined()
+    expect(nonStrictTr.doc.attrs.meta).toBeUndefined()
+
+    const reader = new Xml({
+      schema: local,
+      attrSchemas: {
+        doc: ark({ "meta?": "string | undefined" }),
+        item: ark({ "indent?": "number.integer >= 0 | undefined", label: "string | null" }),
+      },
+    })
+    const [itemId] = idsOf(indented, idList, "item", reader)
+    const rewriteTr = reader.edit(indented, idList, {
+      op: "rewrite",
+      content: `<item id="${itemId}">alpha</item>`,
+    })
+    const rewriteWire = roundTrip(updatesFrom(rewriteTr, idList))
+    expect(rewriteWire).toEqual([
+      {
+        type: "nodeAttr",
+        elementId: idList.at(0),
+        expected: { value: 2 },
+        attr: "indent",
+      },
+    ])
+    const reapplied = applyUpdatesAtomic(rewriteWire, { doc: indented, idList }, localOpts)
+    expect(reapplied.ok && reapplied.doc.firstChild?.attrs.indent).toBeUndefined()
+  })
+
+  it("omits expected when captureTargets is false and rejects unboxed expected in UpdateSchema", () => {
+    const tr = new Transform(doc).step(new AttrStep(0, "indent", 2))
+    const [, untargeted] = generateUpdates(
+      tr,
+      idList,
+      new ElementIdGenerator(() => "edit0"),
+      () => ({}),
+    )
+    const wire = roundTrip(untargeted)
+    expect(wire).toEqual([
+      {
+        type: "nodeAttr",
+        elementId: idList.at(0),
+        attr: "indent",
+        value: 2,
+      },
+    ])
+    expect(hasUpdateTargets(wire[0]!)).toBe(false)
+
+    for (const badExpected of [
+      1,
+      null,
+      "x",
+      undefined,
+      [],
+      ["a"],
+      { foo: 1 },
+      { value: 1, extra: 2 },
+      new Date(),
+      /a/,
+      new Map(),
+      () => {},
+      new Number(1),
+      JSON.parse('{"__proto__":{"a":1}}'),
+    ]) {
+      expect(() =>
+        UpdateSchema.assert({
+          type: "nodeAttr",
+          elementId: idList.at(0),
+          expected: badExpected,
+          attr: "indent",
+          value: 2,
+        }),
+      ).toThrow()
+    }
+
+    const foreignRealmProto = Object.create(null)
+    for (const goodExpected of [
+      {},
+      { value: undefined },
+      Object.create(null),
+      Object.create(foreignRealmProto),
+      Object.assign(Object.create(foreignRealmProto), { value: 2 }),
+    ]) {
+      expect(() =>
+        UpdateSchema.assert({
+          type: "nodeAttr",
+          elementId: idList.at(0),
+          expected: goodExpected,
+          attr: "indent",
+          value: 2,
+        }),
+      ).not.toThrow()
+    }
+  })
+
+  it("refuses managedBlockAttrs mutations on docAttr in applyUpdatesAtomic", () => {
+    const managedDocSchema = new Schema({
+      nodes: {
+        doc: {
+          content: "item+",
+          managedBlockAttrs: ["owner"],
+          attrs: { owner: { default: "host" } },
+        },
+        item: { content: "text*" },
+        text: {},
+      },
+    })
+    const managedDoc = managedDocSchema.node("doc", { owner: "host" }, [
+      managedDocSchema.node("item", null, [managedDocSchema.text("hello")]),
+    ])
+    const ids = IdList.new().insertAfter(
+      null,
+      { bunchId: "base.0", counter: 0 },
+      managedDoc.content.size,
+    )
+    const update = { type: "docAttr", attr: "owner", value: "evil" } as const
+    const result = applyUpdatesAtomic(
+      [update],
+      { doc: managedDoc, idList: ids },
+      { attributeSchema: () => undefined },
+    )
+    expect(result).toEqual({
+      ok: false,
+      reason: "Cannot change managed attribute owner",
+      update,
+    })
   })
 })

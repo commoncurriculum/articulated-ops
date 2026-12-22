@@ -114,15 +114,21 @@ export const UpdateSchema = ark
     {
       type: "'nodeAttr'",
       elementId: ElementIdSchema,
-      "expected?": "unknown",
+      /** Boxed so an expected `undefined` survives JSON as `{}`. */
+      "expected?": ark({ "+": "reject", "value?": "unknown" }).narrow((v, ctx) => {
+        const proto = Object.getPrototypeOf(v)
+        return (
+          proto === null || Object.getPrototypeOf(proto) === null || ctx.mustBe("a plain object")
+        )
+      }),
       attr: "string",
-      value: "unknown",
+      "value?": "unknown",
     },
     /** DocAttrStep. */
     {
       type: "'docAttr'",
       attr: "string",
-      value: "unknown",
+      "value?": "unknown",
     },
   )
   .and(ark({ "matches?": MatchSchema.array() }))
@@ -142,7 +148,7 @@ function hasReplacementTargets(range: ReplaceAroundRange): boolean {
 export function hasUpdateTargets(update: Update): boolean {
   switch (update.type) {
     case "nodeAttr":
-      return Object.hasOwn(update, "expected")
+      return update.expected !== undefined
     case "changeMark":
       return !!update.targetIds?.length
     case "replace":
