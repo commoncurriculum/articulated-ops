@@ -128,16 +128,11 @@ export function generateUpdates<M extends object>(
       })
     } else if (step instanceof AttrStep) {
       const current = doc.nodeAt(step.pos)!.attrs[step.attr]
-      const expected = captureTargets
-        ? current === undefined
-          ? { expectedAbsent: true as const }
-          : { expected: current }
-        : {}
       updates.push({
         ...fields,
         type: "nodeAttr",
         elementId: idList.at(step.pos),
-        ...expected,
+        ...(captureTargets && { expected: current === undefined ? {} : { value: current } }),
         attr: step.attr,
         ...(step.value !== undefined && { value: step.value }),
       })
