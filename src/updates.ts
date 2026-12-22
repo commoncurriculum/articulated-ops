@@ -115,14 +115,15 @@ export const UpdateSchema = ark
       type: "'nodeAttr'",
       elementId: ElementIdSchema,
       "expected?": "unknown",
+      "expectedAbsent?": "true",
       attr: "string",
-      value: "unknown",
+      "value?": "unknown",
     },
     /** DocAttrStep. */
     {
       type: "'docAttr'",
       attr: "string",
-      value: "unknown",
+      "value?": "unknown",
     },
   )
   .and(ark({ "matches?": MatchSchema.array() }))
@@ -142,7 +143,10 @@ function hasReplacementTargets(range: ReplaceAroundRange): boolean {
 export function hasUpdateTargets(update: Update): boolean {
   switch (update.type) {
     case "nodeAttr":
-      return Object.hasOwn(update, "expected")
+      return (
+        (Object.hasOwn(update, "expected") && !update.expectedAbsent) ||
+        (!Object.hasOwn(update, "expected") && update.expectedAbsent === true)
+      )
     case "changeMark":
       return !!update.targetIds?.length
     case "replace":

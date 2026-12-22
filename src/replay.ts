@@ -196,7 +196,12 @@ function applyOne<U extends Update>(
         if (strict) {
           const node = tr.doc.nodeAt(pos)
           assertDeclaredAttr(node, update.attr)
-          if (
+          if (update.expectedAbsent && Object.hasOwn(update, "expected"))
+            throw new Refusal("conflicting expected attribute: " + update.attr)
+          if (update.expectedAbsent) {
+            if (node?.attrs[update.attr] !== undefined)
+              throw new Refusal("attribute changed: " + update.attr)
+          } else if (
             Object.hasOwn(update, "expected") &&
             !deepEqual(node?.attrs[update.attr], update.expected)
           )

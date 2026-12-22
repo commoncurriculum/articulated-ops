@@ -1,9 +1,22 @@
 import { ElementIdGenerator, IdList } from "articulated"
 import { Fragment, Slice, Schema, type Node } from "prosemirror-model"
-import { AddMarkStep, ReplaceAroundStep, ReplaceStep, Transform } from "prosemirror-transform"
+import {
+  AddMarkStep,
+  AttrStep,
+  ReplaceAroundStep,
+  ReplaceStep,
+  Transform,
+} from "prosemirror-transform"
 import { describe, expect, it } from "vitest"
 
-import { applyUpdatesAtomic, captureTargetIds, edit, generateUpdates, UpdateSchema } from "../src"
+import {
+  applyUpdatesAtomic,
+  captureTargetIds,
+  edit,
+  generateUpdates,
+  hasUpdateTargets,
+  UpdateSchema,
+} from "../src"
 import { Xml } from "../src/xml"
 import {
   applyTransform,
@@ -353,5 +366,83 @@ describe("managed attributes", () => {
     if (update.type !== "replaceAround" || !update.slice) throw new Error("expected retype")
     update.slice.content[0]!.attrs = { owner: "host" }
     expect(applyUpdatesAtomic(updates, { doc, idList }, policy).ok).toBe(false)
+  })
+})
+
+describe("undefined-default nodeAttr updates across JSON", () => {
+  const local = new Schema({
+    nodes: {
+      doc: { content: "item+" },
+      item: {
+        content: "text*",
+        attrs: { indent: { default: undefined } },
+      },
+      text: {},
+    },
+  })
+  const doc = local.node("doc", null, [local.node("item", null, local.text("alpha"))])
+  const idList = IdList.new().insertAfter(null, { bunchId: "base", counter: 0 }, doc.content.size)
+  const localOpts = { attributeSchema: () => undefined }
+
+  it("preserves expectedAbsent across JSON and refuses concurrent changes", () => {
+    const tr = new Transform(doc).step(new AttrStep(0, "indent", 2))
+    const raw = updatesFrom(tr, idList)
+    const wire = UpdateSchema.array().assert(JSON.parse(JSON.stringify(raw)))
+    expect(wire).toEqual([
+      {
+        type: "nodeAttr",
+        elementId: idList.at(0),
+        expectedAbsent: true,
+        attr: "indent",
+        value: 2,
+      },
+    ])
+    expect(hasUpdateTargets(wire[0]!)).toBe(true)
+
+    const applied = applyUpdatesAtomic(wire, { doc, idList }, localOpts)
+    expect(applied.ok && applied.doc.firstChild?.attrs.indent).toBe(2)
+
+    const concurrentDoc = local.node("doc", null, [
+      local.node("item", { indent: 1 }, local.text("alpha")),
+    ])
+    expect(applyUpdatesAtomic(wire, { doc: concurrentDoc, idList }, localOpts)).toMatchObject({
+      ok: false,
+      reason: "attribute changed: indent",
+    })
+  })
+
+  it("round-trips clearing an attribute back to undefined across JSON", () => {
+    const indented = local.node("doc", null, [
+      local.node("item", { indent: 2 }, local.text("alpha")),
+    ])
+    const tr = new Transform(indented).step(new AttrStep(0, "indent", undefined))
+    const wire = UpdateSchema.array().assert(JSON.parse(JSON.stringify(updatesFrom(tr, idList))))
+    expect(wire).toEqual([
+      {
+        type: "nodeAttr",
+        elementId: idList.at(0),
+        expected: 2,
+        attr: "indent",
+      },
+    ])
+    expect(hasUpdateTargets(wire[0]!)).toBe(true)
+    const applied = applyUpdatesAtomic(wire, { doc: indented, idList }, localOpts)
+    expect(applied.ok && applied.doc.firstChild?.attrs.indent).toBeUndefined()
+  })
+
+  it("rejects contradictory expected and expectedAbsent on the same nodeAttr update", () => {
+    const bad = UpdateSchema.assert({
+      type: "nodeAttr",
+      elementId: idList.at(0),
+      expected: 1,
+      expectedAbsent: true,
+      attr: "indent",
+      value: 2,
+    })
+    expect(hasUpdateTargets(bad)).toBe(false)
+    expect(applyUpdatesAtomic([bad], { doc, idList }, localOpts)).toMatchObject({
+      ok: false,
+      reason: "conflicting expected attribute: indent",
+    })
   })
 })
