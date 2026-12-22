@@ -127,12 +127,17 @@ export function generateUpdates<M extends object>(
         action: step instanceof AddNodeMarkStep ? "add" : "remove",
       })
     } else if (step instanceof AttrStep) {
-      const current = doc.nodeAt(step.pos)!.attrs[step.attr]
+      const expected = captureTargets
+        ? (() => {
+            const current = doc.nodeAt(step.pos)!.attrs[step.attr]
+            return current === undefined ? {} : { value: current }
+          })()
+        : undefined
       updates.push({
         ...fields,
         type: "nodeAttr",
         elementId: idList.at(step.pos),
-        ...(captureTargets && { expected: current === undefined ? {} : { value: current } }),
+        ...(expected !== undefined && { expected }),
         attr: step.attr,
         ...(step.value !== undefined && { value: step.value }),
       })

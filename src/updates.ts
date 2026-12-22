@@ -115,7 +115,10 @@ export const UpdateSchema = ark
       type: "'nodeAttr'",
       elementId: ElementIdSchema,
       /** Boxed so an expected `undefined` survives JSON as `{}`. */
-      "expected?": { "value?": "unknown" },
+      "expected?": ark({ "+": "reject", "value?": "unknown" }).narrow((v, ctx) => {
+        const proto = Object.getPrototypeOf(v)
+        return proto === Object.prototype || proto === null || ctx.mustBe("a plain object")
+      }),
       attr: "string",
       "value?": "unknown",
     },

@@ -505,6 +505,14 @@ describe("boxed nodeAttr expected and undefined attr values across JSON", () => 
       content: `<item id="${itemId}">alpha</item>`,
     })
     const rewriteWire = roundTrip(updatesFrom(rewriteTr, idList))
+    expect(rewriteWire).toEqual([
+      {
+        type: "nodeAttr",
+        elementId: idList.at(0),
+        expected: { value: 2 },
+        attr: "indent",
+      },
+    ])
     const reapplied = applyUpdatesAtomic(rewriteWire, { doc: indented, idList }, localOpts)
     expect(reapplied.ok && reapplied.doc.firstChild?.attrs.indent).toBeUndefined()
   })
@@ -528,7 +536,16 @@ describe("boxed nodeAttr expected and undefined attr values across JSON", () => 
     ])
     expect(hasUpdateTargets(wire[0]!)).toBe(false)
 
-    for (const badExpected of [1, null, "x", undefined]) {
+    for (const badExpected of [
+      1,
+      null,
+      "x",
+      undefined,
+      [],
+      ["a"],
+      { foo: 1 },
+      { value: 1, extra: 2 },
+    ]) {
       expect(() =>
         UpdateSchema.assert({
           type: "nodeAttr",
